@@ -27,9 +27,10 @@ object RainRadar {
     /** The radar screen has a plain grey map and is about the rain, so it is drawn stronger there. */
     const val RADAR_OPACITY_FAR = 0.8f
     const val RADAR_OPACITY_NEAR = 0.5f
-    /** The radar screen opens this far around the rider, and replays the last hour. */
+    /** The radar screen opens this far around the rider. */
     const val VIEW_RADIUS_M = 8_000.0
-    private const val REPLAY_SEC = 3_600L
+    /** The replay jumps from one half hour to the next, like Rain Alarm's. */
+    private const val REPLAY_STEP_SEC = 1_800L
     const val SITE_URL = "https://www.rainviewer.com/"
     const val RAIN_ALARM_URL = "https://www.rain-alarm.com/"
     private const val INDEX_URL = "https://api.rainviewer.com/public/weather-maps.json"
@@ -41,11 +42,12 @@ object RainRadar {
     const val MAX_TILE_BYTES = 2 * 1024 * 1024
 
     /** Over Malaysia an image shows the rain from this long before its label; see [lagSec]. */
-    private const val MALAYSIA_LAG_SEC = 20 * 60L
+    private const val MALAYSIA_LAG_SEC = 10 * 60L
 
     /**
-     * How much older the rain in an image is than the time RainViewer gives it. Measured against
-     * MET Malaysia's own radar in December 2026; other countries haven't been measured.
+     * How much older the rain in an image is than the time RainViewer gives it. Measured in
+     * December 2026 against Rain Alarm, so both show the same rain at the same time. MET Malaysia
+     * stamps that rain another 10 minutes earlier. Other countries haven't been measured.
      */
     fun lagSec(lat: Double, lon: Double): Long =
         if (lat in 0.5..8.0 && lon in 99.0..119.5) MALAYSIA_LAG_SEC else 0L
@@ -59,7 +61,8 @@ object RainRadar {
     data class Index(val host: String, val frames: List<Frame>, val lagSec: Long = 0L, val now: Frame? = null) {
         val latest: Frame get() = frames.last()
         val live: Frame get() = now ?: latest
-        val replay: List<Frame> get() = frames.filter { latest.timeSec - it.timeSec <= REPLAY_SEC } + listOfNotNull(now)
+        /** The half hours of the last 2 hours, ending on [live]. */
+        val replay: List<Frame> get() = frames.filter { it != live && seenAtSec(it) % REPLAY_STEP_SEC == 0L } + live
         /** When the rain in [f] was really there. */
         fun seenAtSec(f: Frame): Long = f.timeSec - lagSec
     }

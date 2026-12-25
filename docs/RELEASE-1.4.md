@@ -9,13 +9,13 @@ Android Auto on the CFMoto 675 TFT — and other Carbit / MotoPlay dashes — bu
 ## New
 
 - **Rain radar (phone only)** — tap **Rain radar** on the home screen to see the rain around you. The
-  last hour plays in a loop and ends on **Now**, an estimate that moves the newest image forward to the
+  last 2 hours play in a loop, in 30-minute steps, and end on **Now**, an estimate that moves the newest image forward to the
   present. Press stop to stay on it. Search a place, or
   press and hold the map, to see if it is raining there. A colour guide shows how heavy
   the rain is, and the next four hours show the temperature and chance of rain (forecast by
   [Open-Meteo](https://open-meteo.com/)). Radar data by
   [RainViewer](https://www.rainviewer.com/). New images come about every 10 minutes and run
-  about 20 minutes late in Malaysia; the times shown allow for that. **Open Rain Alarm map** opens another
+  late in Malaysia; the times shown are corrected to line up with Rain Alarm. **Open Rain Alarm map** opens another
   live radar in your browser.
   Rain also shows on the trip map; turn it off in the **Map / GPX** settings.
 - **Highway cameras** — tap **CCTV** on the home screen and pick a Malaysian highway to see its latest

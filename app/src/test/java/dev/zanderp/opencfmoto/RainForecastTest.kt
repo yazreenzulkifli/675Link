@@ -107,11 +107,13 @@ class RainForecastTest {
         val frames = (0..12).map { RainRadar.Frame(600L * it, "/v2/radar/$it") }
         val now = frames.last().copy(shiftX = -9, shiftY = 4, estimate = true)
         val ix = RainRadar.Index("https://tilecache.rainviewer.com", frames, RainRadar.lagSec(4.26, 103.42), now)
-        assertEquals(8, ix.replay.size)
+        // Half hours only: the rain at 0:00, 0:30, 1:00 and 1:30, then now.
+        assertEquals(listOf(0L, 1800L, 3600L, 5400L), ix.replay.dropLast(1).map { ix.seenAtSec(it) })
+        assertEquals(ix.latest, ix.copy(now = null).replay.last())
         assertEquals(now, ix.replay.last())
         assertEquals(now, ix.live)
-        assertEquals(7200L - 1200L, ix.seenAtSec(ix.latest))
-        assertEquals(8, ix.replay.map { it.key }.toSet().size)
+        assertEquals(7200L - 600L, ix.seenAtSec(ix.latest))
+        assertEquals(5, ix.replay.map { it.key }.toSet().size)
         assertEquals(0L, RainRadar.lagSec(50.1, 8.7))
         assertTrue(RainSmoother.urlTemplate(ix.host, now).endsWith("/v2/radar/12/smooth3/-9_4/{z}/{x}/{y}.png"))
     }

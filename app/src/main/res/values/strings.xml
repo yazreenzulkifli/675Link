@@ -909,7 +909,7 @@
     <!-- Stopped: the clock, then when the image on screen was taken. -->
     <string name="rain_strip_now">Now %1$s (estimate) · RainViewer</string>
     <string name="rain_alarm_open">Open Rain Alarm map ↗</string>
-    <string name="rain_play">Play the last hour of rain</string>
+    <string name="rain_play">Play the last 2 hours of rain</string>
     <string name="rain_stop">Stop and show the rain now</string>
     <string name="rain_strip_old">Old radar %1$s · RainViewer</string>
     <string name="rain_strip_none">Rain radar: no data yet</string>
@@ -932,7 +932,7 @@
     <string name="rain_place_heavy">Heavy rain here now</string>
     <string name="rain_place_no">No rain here now</string>
     <string name="rain_place_unknown">No radar data here</string>
-    <string name="rain_strip_play">See the last hour of rain</string>
+    <string name="rain_strip_play">See the last 2 hours of rain</string>
     <string name="rain_here">Rain here now</string>
     <string name="rain_heavy_here">Heavy rain here now</string>
     <string name="rain_ahead">Rain ahead</string>
