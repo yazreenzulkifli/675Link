@@ -10,6 +10,7 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Handler
 import android.os.Looper
+import okhttp3.Dispatcher
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import java.io.IOException
@@ -209,6 +210,9 @@ object AppHttp {
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(20, TimeUnit.SECONDS)
             .callTimeout(60, TimeUnit.SECONDS)
+            .addInterceptor(RainSmoother)
+            // The default 5 made a rain replay (7 images × several tiles) queue for many seconds.
+            .dispatcher(Dispatcher().apply { maxRequestsPerHost = 12 })
         if (net != null) {
             builder.socketFactory(net.socketFactory)
             builder.dns(object : Dns {
@@ -266,6 +270,35 @@ object AppHttp {
             setRequestProperty("Accept", accept)
         }
         return conn.readOrThrow(maxBytes)
+    }
+
+    /** GET returning the raw bytes (images), or throws [HttpError] / IOException. */
+    fun getBytes(url: String, maxBytes: Int = MAX_RESPONSE_BYTES): ByteArray {
+        ensureCellularUplink()
+        val conn = open(url).apply {
+            connectTimeout = 10_000
+            readTimeout = 10_000
+            setRequestProperty("User-Agent", USER_AGENT)
+        }
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                throw HttpError(code, "Request failed (HTTP $code)", code == 429 || code in 500..599)
+            }
+            conn.inputStream.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    if (out.size() > maxBytes) throw IOException("Response too large")
+                }
+                return out.toByteArray()
+            }
+        } finally {
+            conn.disconnect()
+        }
     }
 
     /** POST an application/x-www-form-urlencoded body (used by Overpass). */

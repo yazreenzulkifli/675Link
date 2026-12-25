@@ -77,7 +77,7 @@ class HudViewActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Dash view opens in a fixed landscape (no sensor); ⟳ in the top bar toggles to portrait.
-        requestedOrientation = LANDSCAPE_ORIENTATION
+        applyIntentOrientation()
         setContentView(R.layout.activity_hud_view)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
@@ -207,6 +207,12 @@ class HudViewActivity : AppCompatActivity() {
             ensureMicPermission()
             key(AaInput.KEY_ASSISTANT)
         }
+    }
+
+    /** The rain radar is only for looking at on the phone, so it opens upright. */
+    private fun applyIntentOrientation() {
+        landscapeUi = !intent.getBooleanExtra(EXTRA_RADAR, false)
+        requestedOrientation = if (landscapeUi) LANDSCAPE_ORIENTATION else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
     }
 
     private var landscapeUi = true
@@ -387,6 +393,7 @@ class HudViewActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        applyIntentOrientation()
         // Force rebuild when Hub opens a new GPX / nav session into an existing preview.
         refreshMode(forceReload = true)
     }
@@ -552,7 +559,10 @@ class HudViewActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun sessionKey(): String =
+    /** The rain radar is its own screen: it shows whatever the bike or Android Auto is doing. */
+    private val radar: Boolean get() = intent.getBooleanExtra(EXTRA_RADAR, false)
+
+    private fun sessionKey(): String = if (radar) "radar" else
         "${GpxSession.mode}|${GpxSession.trackName}|${GpxSession.trackFile?.absolutePath}|${GpxSession.destination?.lat}|${GpxSession.destination?.lon}"
 
     private fun refreshMode(forceReload: Boolean) {
@@ -560,7 +570,7 @@ class HudViewActivity : AppCompatActivity() {
         // there's no bike pipeline. This keeps a previously-opened preview from sticking over the
         // real HUD once the bike connects.
         val live = AaVideoBridge.pipeline != null
-        val wantGpx = !live && GpxSession.active
+        val wantGpx = radar || (!live && GpxSession.active)
         if (wantGpx) {
             val key = sessionKey()
             val needReload = forceReload ||
@@ -614,7 +624,7 @@ class HudViewActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT,
             ),
         )
-        val ui = GpxDashUi(this, root, { LogBus.log(it) }, isAlive = { !isFinishing && gpxPreview })
+        val ui = GpxDashUi(this, root, { LogBus.log(it) }, isAlive = { !isFinishing && gpxPreview }, radar = radar)
         val ok = try {
             ui.bind()
         } catch (e: Exception) {
@@ -643,7 +653,14 @@ class HudViewActivity : AppCompatActivity() {
         findViewById<View>(R.id.hud_controls).visibility = View.GONE
         findViewById<View>(R.id.hud_toggle_controls).visibility = View.GONE
         // Waze-style: ride immersive — no system status bar eating the map.
-        insetsController.hide(WindowInsetsCompat.Type.systemBars())
+        // The upright rain radar is a normal phone screen, so it keeps the bars.
+        if (landscapeUi) {
+            insetsController.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            insetsController.isAppearanceLightStatusBars = true // the radar map is light
+            insetsController.isAppearanceLightNavigationBars = false
+            insetsController.show(WindowInsetsCompat.Type.systemBars())
+        }
         findViewById<View>(R.id.hud_stage).visibility = View.GONE
         findViewById<View>(R.id.hud_empty).visibility = View.GONE
         applyDashChrome()
@@ -821,6 +838,7 @@ class HudViewActivity : AppCompatActivity() {
         private const val DOUBLE_TAP_MS = 300L
         const val EXTRA_GPX_PREVIEW = "gpx_preview"
         const val EXTRA_FORCE_RELOAD = "gpx_force_reload"
+        const val EXTRA_RADAR = "rain_radar"
 
         fun startGpxPreview(ctx: android.content.Context) {
             ctx.startActivity(
@@ -829,6 +847,14 @@ class HudViewActivity : AppCompatActivity() {
                     putExtra(EXTRA_GPX_PREVIEW, true)
                     putExtra(EXTRA_FORCE_RELOAD, true)
                 },
+            )
+        }
+
+        fun startRadar(ctx: android.content.Context) {
+            ctx.startActivity(
+                Intent(ctx, HudViewActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    .putExtra(EXTRA_RADAR, true),
             )
         }
     }

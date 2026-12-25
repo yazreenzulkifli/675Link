@@ -84,6 +84,29 @@ class DashMapEngine(
         osm?.setBuildings3d(enabled)
     }
 
+    /**
+     * Rain radar layer, phone map only; null hides it. [shown] picks the frame, and [preload]
+     * keeps the other frames loaded for playback.
+     */
+    fun setRadar(index: RainRadar.Index?, shown: RainRadar.Frame? = index?.latest, preload: Boolean = false) {
+        libre?.setRadar(index, shown, preload)
+    }
+
+    /** Keep the map credit button above the phone's navigation bar. */
+    fun setBottomInset(px: Int) {
+        libre?.setBottomInset(px)
+    }
+
+    /** Phone rain radar screen: look at a place instead of the rider. */
+    fun showRadarAt(lat: Double, lon: Double) {
+        libre?.showRadarAt(lat, lon)
+    }
+
+    /** Phone rain radar screen: every follow keeps the fixed radius around the rider in view. */
+    fun setRadarView(on: Boolean) {
+        libre?.setRadarView(on)
+    }
+
     fun applyTheme(night: Boolean) {
         libre?.applyTheme(night)
         osm?.applyTheme(night)

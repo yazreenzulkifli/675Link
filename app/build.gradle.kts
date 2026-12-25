@@ -21,8 +21,8 @@ android {
         applicationId = "dev.zanderp.opencfmoto.bike675"
         minSdk = 29
         targetSdk = 36
-        versionCode = 78
-        versionName = "1.3"
+        versionCode = 79
+        versionName = "1.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -135,6 +135,8 @@ dependencies {
     implementation(libs.maplibre)
     // Compile-time OkHttp for MapLibre cellular pin (MapLibre brings it as runtime only).
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // Group intercom: Nearby Connections (Bluetooth, no internet).
+    implementation("com.google.android.gms:play-services-nearby:19.3.0")
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.junit)

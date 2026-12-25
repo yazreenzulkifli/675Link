@@ -29,6 +29,7 @@
         android:usesPermissionFlags="neverForLocation" />
     <uses-permission
         android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
     <!-- Streams the phone/helmet mic to Android Auto so the Assistant can hear you (voice
          destination entry). Optional: only used when you tap the Voice control. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -104,7 +105,17 @@
             android:name=".TripMapActivity"
             android:exported="false" />
         <activity
+            android:name=".TripShareActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"
+            android:exported="false" />
+        <activity
             android:name=".GarageActivity"
+            android:exported="false" />
+        <activity
+            android:name=".IntercomActivity"
+            android:exported="false" />
+        <activity
+            android:name=".HighwayCamsActivity"
             android:exported="false" />
         <activity
             android:name=".ControlsActivity"
@@ -156,6 +167,10 @@
             android:name=".AndroidAutoService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice|location|microphone" />
+        <service
+            android:name=".IntercomService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|connectedDevice" />
         <meta-data
             android:name="com.google.mlkit.vision.DEPENDENCIES"
             android:value="barcode" />

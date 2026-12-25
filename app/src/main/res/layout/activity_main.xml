@@ -39,6 +39,11 @@
             android:stateListAnimator="@animator/home_press"
             android:tint="@color/home_text" />
 
+        <!-- Balances the two buttons on the right so the logo stays centred. -->
+        <Space
+            android:layout_width="54dp"
+            android:layout_height="1dp" />
+
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
@@ -64,6 +69,36 @@
             </LinearLayout>
 
         </LinearLayout>
+
+        <ImageButton
+            android:id="@+id/btn_usb_car"
+            android:layout_width="46dp"
+            android:layout_height="46dp"
+            android:layout_marginEnd="8dp"
+            android:background="@drawable/home_icon_circle"
+            android:contentDescription="@string/home_dock_usb"
+            android:elevation="1dp"
+            android:padding="12dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_usb"
+            android:stateListAnimator="@animator/home_press"
+            android:tint="@color/home_text"
+            android:visibility="gone" />
+
+        <!-- Same slot as USB: Intercom on the bike boxes, USB on the car box. -->
+        <ImageButton
+            android:id="@+id/btn_intercom"
+            android:layout_width="46dp"
+            android:layout_height="46dp"
+            android:layout_marginEnd="8dp"
+            android:background="@drawable/home_icon_circle"
+            android:contentDescription="@string/home_dock_intercom"
+            android:elevation="1dp"
+            android:padding="12dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_mic"
+            android:stateListAnimator="@animator/home_press"
+            android:tint="@color/home_text" />
 
         <ImageButton
             android:id="@+id/btn_header_settings"
@@ -500,6 +535,43 @@
                     android:text="@string/home_cta_sub"
                     android:textColor="@color/home_text_2"
                     android:textSize="12sp" />
+
+                <!-- Garage (left) and Trip (right), same style as the Connect button above. -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:baselineAligned="false"
+                    android:clipChildren="false"
+                    android:clipToPadding="false"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btn_devices"
+                        style="@style/Widget.OpenCfMoto.HomeLight.Cta"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="5dp"
+                        android:layout_weight="1"
+                        android:elevation="4dp"
+                        android:minHeight="48dp"
+                        android:textSize="14sp"
+                        app:iconSize="18dp"
+                        android:text="@string/garage_garage" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btn_trip"
+                        style="@style/Widget.OpenCfMoto.HomeLight.Cta"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="5dp"
+                        android:layout_weight="1"
+                        android:elevation="4dp"
+                        android:minHeight="48dp"
+                        android:textSize="14sp"
+                        app:iconSize="18dp"
+                        android:text="@string/main_trip" />
+                </LinearLayout>
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
             </dev.zanderp.opencfmoto.SwipeCardLayout>
@@ -581,15 +653,6 @@
                     android:layout_marginEnd="4dp"
                     android:layout_weight="1"
                     android:text="@string/home_dock_controls" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btn_trip"
-                    style="@style/Widget.OpenCfMoto.HomeLight.Pill"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginHorizontal="4dp"
-                    android:layout_weight="1"
-                    android:text="@string/main_trip" />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btn_toggle_log"
@@ -948,14 +1011,6 @@
             android:text="@string/home_dock_dash" />
 
         <com.google.android.material.button.MaterialButton
-            android:id="@+id/btn_devices"
-            style="@style/Widget.OpenCfMoto.HomeLight.Dock"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="@string/garage_garage" />
-
-        <com.google.android.material.button.MaterialButton
             android:id="@+id/btn_gpx"
             style="@style/Widget.OpenCfMoto.HomeLight.Dock"
             android:layout_width="0dp"
@@ -971,12 +1026,24 @@
             android:layout_weight="1"
             android:text="@string/home_dock_mirror" />
 
+        <!-- Phone map zoomed out on the live rain radar -->
         <com.google.android.material.button.MaterialButton
-            android:id="@+id/btn_usb_car"
+            android:id="@+id/btn_rain_radar"
             style="@style/Widget.OpenCfMoto.HomeLight.Dock"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="@string/home_dock_usb" />
+            android:contentDescription="@string/rain_radar_open"
+            android:text="@string/home_dock_radar" />
+
+        <!-- Highway CCTV photos -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_cctv"
+            style="@style/Widget.OpenCfMoto.HomeLight.Dock"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:contentDescription="@string/cams_title"
+            android:text="@string/home_dock_cctv" />
     </LinearLayout>
 </LinearLayout>

@@ -40,8 +40,13 @@ import org.maplibre.android.style.layers.PropertyFactory.lineCap
 import org.maplibre.android.style.layers.PropertyFactory.lineColor
 import org.maplibre.android.style.layers.PropertyFactory.lineJoin
 import org.maplibre.android.style.layers.PropertyFactory.lineWidth
+import org.maplibre.android.style.layers.PropertyFactory.rasterFadeDuration
+import org.maplibre.android.style.layers.PropertyFactory.rasterOpacity
+import org.maplibre.android.style.layers.RasterLayer
 import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.android.style.sources.RasterSource
+import org.maplibre.android.style.sources.TileSet
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
@@ -68,6 +73,12 @@ class MapLibreDashController(
     private var meBearing = 0f
     private var dest: LatLng? = null
     private var pins: List<Pair<String, LatLng>> = emptyList()
+    private var radarIndex: RainRadar.Index? = null
+    private var radarShown: RainRadar.Frame? = null
+    private var radarPreload = false
+    private var radarView = false
+    private var bottomInset = 0
+    private var creditMargin = 0
     private var onLongPress: ((Double, Double) -> Unit)? = null
 
     fun setOnLongPress(cb: (Double, Double) -> Unit) {
@@ -85,6 +96,8 @@ class MapLibreDashController(
             map = m
             m.uiSettings.isAttributionEnabled = true
             m.uiSettings.isLogoEnabled = false
+            creditMargin = m.uiSettings.attributionMarginBottom
+            setBottomInset(bottomInset)
             m.uiSettings.setAllGesturesEnabled(true)
             // Hide MapLibre's built-in top compass — it sits under our full-width search pill.
             // We have our own compass FAB (gpx_btn_north) in the quick bar instead.
@@ -93,7 +106,7 @@ class MapLibreDashController(
                 onLongPress?.invoke(ll.latitude, ll.longitude)
                 true
             }
-            val uri = pendingStyleUri ?: styleUri(night = NightPrefs.isNightNow(context))
+            val uri = pendingStyleUri ?: if (radarView) STYLE_RADAR else styleUri(night = NightPrefs.isNightNow(context))
             loadStyle(uri)
         }
     }
@@ -121,7 +134,7 @@ class MapLibreDashController(
     }
 
     fun applyTheme(night: Boolean) {
-        loadStyle(styleUri(night))
+        loadStyle(if (radarView) STYLE_RADAR else styleUri(night))
     }
 
     fun setRouteRemain(points: List<Pair<Double, Double>>) {
@@ -215,6 +228,10 @@ class MapLibreDashController(
         me = LatLng(lat, lon)
         meBearing = bearingDeg
         pushMe()
+        if (radarView) {
+            showRadarArea(LatLng(lat, lon), animate = true)
+            return
+        }
         val tilt = if (buildings3d) 52.0 else 0.0
         val bearing = if (headingUp) bearingDeg.toDouble() else 0.0
         val target = if (moving && headingUp) {
@@ -358,13 +375,15 @@ class MapLibreDashController(
         val m = map ?: return
         styleReady = false
         m.setStyle(Style.Builder().fromUri(uri)) { style ->
-            ensureBuildingExtrusion(style)
+            if (!radarView) ensureBuildingExtrusion(style)
             ensureOverlayLayers(style)
             styleReady = true
             pushLines()
             pushMe()
             pushPins()
+            pushRadar()
             applyCameraExtras()
+            if (radarView) me?.let { showRadarArea(it, animate = false) }
             LogBus.log("[MAP] MapLibre style ready: $uri")
         }
     }
@@ -517,6 +536,100 @@ class MapLibreDashController(
         (style.getSource(SRC_TODEST) as? GeoJsonSource)?.setGeoJson(lineCollection(toDestPts))
     }
 
+    fun setRadar(index: RainRadar.Index?, shown: RainRadar.Frame?, preload: Boolean) {
+        radarIndex = index
+        radarShown = shown
+        radarPreload = preload
+        pushRadar()
+    }
+
+    fun setBottomInset(px: Int) {
+        bottomInset = px
+        val ui = map?.uiSettings ?: return
+        // On the radar the credit sits in the corner, clear of the pill at the bottom centre.
+        val left = if (radarView) (8 * mapView.resources.displayMetrics.density).toInt() else ui.attributionMarginLeft
+        ui.setAttributionMargins(
+            left, ui.attributionMarginTop, ui.attributionMarginRight, creditMargin + px,
+        )
+    }
+
+    fun setRadarView(on: Boolean) {
+        if (radarView == on) return
+        radarView = on
+        if (pendingStyleUri != null) applyTheme(NightPrefs.isNightNow(context))
+    }
+
+    fun showRadarAt(lat: Double, lon: Double) = showRadarArea(LatLng(lat, lon), animate = true)
+
+    /** North-up, flat, with the whole radar radius across the screen. */
+    private fun showRadarArea(center: LatLng, animate: Boolean) {
+        val m = map ?: return
+        val sizeDp = minOf(mapView.width, mapView.height) / mapView.resources.displayMetrics.density
+        if (sizeDp <= 0f) return
+        val worldM = 40_075_016.0 * kotlin.math.cos(Math.toRadians(center.latitude))
+        val zoom = kotlin.math.log2(worldM * sizeDp / (512.0 * 2.0 * RainRadar.VIEW_RADIUS_M))
+        val update = CameraUpdateFactory.newCameraPosition(
+            CameraPosition.Builder().target(center).zoom(zoom).bearing(0.0).tilt(0.0).build(),
+        )
+        if (animate) m.easeCamera(update, 280) else m.moveCamera(update)
+    }
+
+    /** One raster layer per frame, under the route lines. */
+    private fun pushRadar() {
+        val style = map?.style ?: return
+        if (!styleReady) return
+        val ix = radarIndex
+        val shown = radarShown
+        val wanted = when {
+            ix == null || shown == null -> emptyList()
+            radarPreload -> ix.replay
+            else -> listOf(shown)
+        }
+        val ids = wanted.map { RADAR_PREFIX + it.path }
+        for (layer in style.layers) {
+            if (layer.id.startsWith(RADAR_PREFIX) && layer.id !in ids) {
+                style.removeLayer(layer.id)
+                style.removeSource(layer.id)
+            }
+        }
+        for (frame in wanted) {
+            val id = RADAR_PREFIX + frame.path
+            // MapLibre doesn't load fully transparent layers, so waiting frames stay just above 0.
+            val opacity = if (frame == shown) {
+                // Only a light tint at street zoom, or rain overhead would hide the roads.
+                rasterOpacity(
+                    Expression.interpolate(
+                        Expression.linear(), Expression.zoom(),
+                        Expression.stop(
+                            RainRadar.FADE_FROM_ZOOM,
+                            if (radarView) RainRadar.RADAR_OPACITY_FAR else RainRadar.OPACITY_FAR,
+                        ),
+                        Expression.stop(
+                            RainRadar.FADE_TO_ZOOM,
+                            if (radarView) RainRadar.RADAR_OPACITY_NEAR else RainRadar.OPACITY_NEAR,
+                        ),
+                    ),
+                )
+            } else {
+                rasterOpacity(0.002f)
+            }
+            val existing = style.getLayer(id)
+            if (existing != null) {
+                existing.setProperties(opacity)
+                continue
+            }
+            val tiles = TileSet("2.2.0", RainSmoother.urlTemplate(ix!!.host, frame)).apply {
+                setMaxZoom(RainSmoother.MAX_ZOOM.toFloat())
+            }
+            style.addSource(RasterSource(id, tiles, 512))
+            style.addLayerBelow(
+                RasterLayer(id, id).withProperties(opacity, rasterFadeDuration(0f)),
+                // Place names stay readable on top of the rain on the radar screen.
+                if (style.getLayer(RADAR_FIRST_LABEL) != null) RADAR_FIRST_LABEL else LAYER_ALTS,
+            )
+        }
+    }
+
     private fun pushMe() {
         val style = map?.style ?: return
         if (!styleReady) return
@@ -579,6 +692,9 @@ class MapLibreDashController(
 
     companion object {
         const val STYLE_DAY = "https://tiles.openfreemap.org/styles/liberty"
+        /** Light grey with blue water, after "Shift Worker" on Snazzy Maps. */
+        private const val STYLE_RADAR = "asset://radar_style.json"
+        private const val RADAR_FIRST_LABEL = "road-name"
         const val STYLE_NIGHT = "https://tiles.openfreemap.org/styles/dark"
 
         private const val SRC_REMAIN = "ocm-remain"
@@ -598,6 +714,7 @@ class MapLibreDashController(
         private const val LAYER_PINS = "ocm-pins-l"
         private const val LAYER_DEST = "ocm-dest-l"
         private const val LAYER_BUILDINGS = "ocm-buildings-3d"
+        private const val RADAR_PREFIX = "ocm-rain"
         private const val IMG_ME = "ocm-me-arrow"
         private const val IMG_DEST = "ocm-dest-pin"
     }

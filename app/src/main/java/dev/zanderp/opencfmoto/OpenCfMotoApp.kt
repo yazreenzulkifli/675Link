@@ -14,6 +14,7 @@ class OpenCfMotoApp : Application() {
             LogBus.includeSecrets = AppSettings.includeSecretsInLogs(this)
         } catch (_: Exception) {
         }
+        LogHistory.init(this)
         CrashGuard.install(this)
         CrashGuard.hydrateLogBus(this)
         try {

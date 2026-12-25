@@ -138,6 +138,11 @@ class TripsListActivity : AppCompatActivity() {
         findViewById<View>(R.id.trips_day_prev).apply { val on = days.any { it < dayStartMs }; isEnabled = on; alpha = if (on) 1f else 0.35f }
         findViewById<View>(R.id.trips_day_next).apply { val on = days.any { it > dayStartMs }; isEnabled = on; alpha = if (on) 1f else 0.35f }
 
+        findViewById<View>(R.id.trips_share_day).apply {
+            visibility = if (dayTrips.isEmpty()) View.GONE else View.VISIBLE
+            setOnClickListener { TripShareActivity.start(this@TripsListActivity, dayTrips.map { it.id }) }
+        }
+
         if (dayTrips.isEmpty()) {
             empty.visibility = View.VISIBLE
             empty.text = if (allTrips.isEmpty()) {
@@ -161,17 +166,6 @@ class TripsListActivity : AppCompatActivity() {
     }
 
     private fun color(id: Int) = ContextCompat.getColor(this, id)
-
-    private fun rideTitle(trip: Trip): String {
-        val h = Calendar.getInstance().apply { timeInMillis = trip.start }.get(Calendar.HOUR_OF_DAY)
-        val res = when (h) {
-            in 5..11 -> R.string.trips_title_morning
-            in 12..16 -> R.string.trips_title_afternoon
-            in 17..20 -> R.string.trips_title_evening
-            else -> R.string.trips_title_night
-        }
-        return getString(res)
-    }
 
     private fun lp(w: Int, h: Int, top: Int = 0, weight: Float = 0f) =
         LinearLayout.LayoutParams(w, h, weight).apply { topMargin = top }
@@ -215,7 +209,7 @@ class TripsListActivity : AppCompatActivity() {
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         })
         titles.addView(TextView(this).apply {
-            text = rideTitle(trip)
+            text = getString(trip.titleRes())
             setTextColor(0xFF94A3B8.toInt())
             textSize = 12f
         })
@@ -277,7 +271,7 @@ class TripsListActivity : AppCompatActivity() {
         actions.addView(actionButton(
             getString(R.string.trips_share), R.drawable.ic_trip_share, R.drawable.trip_share_btn,
             color(R.color.home_text), color(R.color.home_text),
-        ) { shareSummary(trip) }.apply {
+        ) { TripShareActivity.start(this, listOf(trip.id)) }.apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(5) }
         })
         actions.addView(actionButton(
@@ -334,16 +328,6 @@ class TripsListActivity : AppCompatActivity() {
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             maxLines = 1
         })
-    }
-
-    private fun shareSummary(trip: Trip) {
-        val body = "${trip.dateText()} · ${trip.timeRangeText()}\n" +
-            "${trip.distanceText()} · ${trip.durationText()} · avg ${trip.avgKmh} km/h · max ${trip.maxKmh} km/h"
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, body)
-        }
-        startActivity(Intent.createChooser(send, getString(R.string.trips_share)))
     }
 
     private fun exportGpx(trip: Trip) {

@@ -27,6 +27,13 @@ data class Trip(
     val avgKmh: Int get() =
         if (movingTimeMs > 0) ((distanceMeters / (movingTimeMs / 1000.0)) * 3.6).toInt() else 0
 
+    /** Average speed, or null when bad GPS or GPX timing makes it higher than the top speed. */
+    val plausibleAvgKmh: Int? get() = avgKmh.takeIf { it in 1..maxKmh }
+
+    fun shareText(): String = listOfNotNull(
+        distanceText(), durationText(), plausibleAvgKmh?.let { "avg $it km/h" }, "max $maxKmh km/h",
+    ).joinToString(" · ", prefix = "${dateText()} · ${timeRangeText()}\n")
+
     fun durationText(): String {
         val sec = (movingTimeMs / 1000).coerceAtLeast(0)
         return String.format(Locale.US, "%02d:%02d:%02d", sec / 3600, (sec % 3600) / 60, sec % 60)

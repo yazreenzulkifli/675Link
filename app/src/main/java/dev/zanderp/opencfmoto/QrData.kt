@@ -21,8 +21,11 @@ import java.nio.charset.StandardCharsets
  *
  *   http://g.thinkerride.com?CQKY_5e1c6cb10&81316044&ap=1
  *
+ * EYLink (ZXMOTO and others) uses a URL with `name`/`key`/`mac`/`device` (Wi-Fi Direct + BLE)
+ * or `name=AP&ssid=&pwd=&IP=&port1=&port2=` (see [parseEylink]).
+ *
  * `action` is a bitmask: bit0=basic AP, bit1=AP+internet, bit3=Wi-Fi P2P, bit6=BT,
- * bit7=phone-hosts-hotspot (dash is STA; no ssid/pwd in the QR — see [supportsPhoneHotspot]).
+ * bit7=phone-hosts-hotspot (dash is STA; ssid/pwd may be absent — see [needsPhoneHotspot]).
  */
 data class QrData(
     val ssid: String,
@@ -34,6 +37,12 @@ data class QrData(
     val modelId: String?,
     val sn: String?,
     val channel: String?,
+    /** EYLink only: Wi-Fi Direct key, BLE name, and AP-mode address/ports. */
+    val key: String? = null,
+    val bleName: String? = null,
+    val ip: String? = null,
+    val port1: String? = null,
+    val port2: String? = null,
 ) {
     val supportsAp: Boolean get() = (action and 1) != 0 || (action and 2) != 0
     val supportsP2p: Boolean get() = (action and 8) != 0
@@ -41,10 +50,19 @@ data class QrData(
     val supportsPhoneHotspot: Boolean
         get() = (action and 128) != 0 || (ssid.isBlank() && !mac.isNullOrBlank())
 
+    /**
+     * True when hosting the hotspot is the way to connect: no password to join the dash with, or the
+     * QR offers neither SoftAP nor Wi-Fi Direct (some `action=128` dashes print `ssid=`/`pwd=` too —
+     * those are the credentials the phone's hotspot must use).
+     */
+    val needsPhoneHotspot: Boolean
+        get() = supportsPhoneHotspot && (pwd.isEmpty() || (!supportsAp && !supportsP2p))
+
     companion object {
         fun parse(raw: String): QrData? {
             val trimmed = raw.trim()
             if (trimmed.isEmpty()) return null
+            parseEylink(trimmed)?.let { return it }
             parseCarbit(trimmed)?.let { return it }
             parseCarbitToken(trimmed)?.let { return it }
             parseMotoMorini(trimmed)?.let { return it }
@@ -82,6 +100,45 @@ data class QrData(
                 ssid = ssid, pwd = pwd, auth = "wpa2-psk", mac = null, name = ssid,
                 action = 1, modelId = null, sn = null, channel = null,
             )
+        }
+
+        /**
+         * EYLink pairing QR (mirrors com.helper.scan.custom.CaptureActivity.scanResult):
+         *  - `name=AP` + `ssid` + `pwd` (+ `IP`, `port1`, `port2`) → AP join, action=1
+         *  - other non-empty `name` → Wi-Fi Direct group `name`, `key` is its passphrase, `device` the
+         *    BLE name, `mac` the P2P address → action=8
+         *  - only `device` → BLE-only (action=64, no Wi-Fi credentials)
+         * Needs `device` or `key` (or name=AP) so Carbit URLs, which also use `name`, don't match.
+         */
+        private fun parseEylink(raw: String): QrData? {
+            val q = queryParams(raw)
+            if (q.isEmpty() || q.containsKey("action") || q.containsKey("bm")) return null
+            val name = q["name"].orEmpty().trim()
+            val device = q["device"].orEmpty().trim()
+            val key = q["key"].orEmpty()
+            val mac = formatMac(q["mac"])
+            val ssid = q["ssid"].orEmpty().trim()
+            val pwd = q["pwd"].orEmpty()
+            return when {
+                name.equals("AP", ignoreCase = true) -> {
+                    if (ssid.isEmpty() || pwd.isEmpty()) return null
+                    QrData(
+                        ssid = ssid, pwd = pwd, auth = "wpa2-psk", mac = mac, name = ssid,
+                        action = 1, modelId = null, sn = null, channel = null,
+                        bleName = device.ifEmpty { null }, ip = q["ip"], port1 = q["port1"], port2 = q["port2"],
+                    )
+                }
+                name.isNotEmpty() && (device.isNotEmpty() || key.isNotEmpty()) -> QrData(
+                    ssid = name, pwd = key, auth = null, mac = mac, name = name,
+                    action = 8, modelId = null, sn = null, channel = null,
+                    key = key.ifEmpty { null }, bleName = device.ifEmpty { null },
+                )
+                name.isEmpty() && device.isNotEmpty() && ssid.isEmpty() -> QrData(
+                    ssid = device, pwd = "", auth = null, mac = mac, name = device,
+                    action = 64, modelId = null, sn = null, channel = null, bleName = device,
+                )
+                else -> null
+            }
         }
 
         /**

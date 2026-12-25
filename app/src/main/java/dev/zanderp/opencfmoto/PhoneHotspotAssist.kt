@@ -78,17 +78,19 @@ object PhoneHotspotAssist {
         onCancel: () -> Unit = {},
     ) {
         val pad = (16 * activity.resources.displayMetrics.density).toInt()
+        // A QR that carries credentials wins over what was typed for an earlier bike.
         val saved = loadCreds(activity)
+        val fromQr = qr.pwd.isNotEmpty()
         val ssidField = EditText(activity).apply {
             hint = activity.getString(R.string.main_phone_hotspot_ssid_hint)
-            setText(saved.ssid)
+            setText(if (fromQr) qr.ssid else saved.ssid)
             setSingleLine()
             imeOptions = EditorInfo.IME_ACTION_NEXT
             setPadding(pad, pad, pad, pad / 2)
         }
         val pwdField = EditText(activity).apply {
             hint = activity.getString(R.string.main_phone_hotspot_pwd_hint)
-            setText(saved.pwd)
+            setText(if (fromQr) qr.pwd else saved.pwd)
             setSingleLine()
             imeOptions = EditorInfo.IME_ACTION_DONE
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD

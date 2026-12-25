@@ -23,6 +23,11 @@ This document explains what the app can access, why, and where data goes.
 - **Your ride data stays on the device** (bike profiles, trip GPS logs).
 - Other traffic that leaves the phone (not to us as “who you are”):
   - **Map tiles** for the trip map are fetched from **OpenStreetMap** servers.
+  - **Rain radar images** are fetched from **RainViewer** (can be turned off).
+  - **The hourly forecast** on the rain radar comes from **Open-Meteo**, only while the
+    radar is open.
+  - **Highway camera photos** are fetched from **Jalanow** servers, only while the
+    CCTV screen is open.
   - **Android Auto** content (Maps/Waze/media) is handled by Google's Android
     Auto app under Google's own terms — OpenCfMoto only relays its video to the
     dash.
@@ -109,6 +114,20 @@ Aggregates (unique UUIDs, versions, crash counts) are used for maintenance only.
   OpenStreetMap tile servers for the area of your route. Those requests reach
   OSM's infrastructure and are subject to OpenStreetMap's own policies. Map data
   is © OpenStreetMap contributors (ODbL).
+- **RainViewer rain radar:** While the rain radar screen is open, or on the trip map
+  with *Rain radar on the map* on, the app downloads
+  radar images from RainViewer for the area on screen. Each image covers a large
+  area (about 300 km across), so a request reveals only the rough region and your
+  IP address, never your exact position. Turn the trip map's
+  radar off under **Map / GPX** settings, and leave the radar screen closed, to stop
+  these requests.
+- **Open-Meteo hourly forecast:** While the rain radar is open, the app asks
+  Open-Meteo for the weather at your location, or at the place you searched. The
+  position is rounded to about 11 km first, so they see only the rough area and
+  your IP address.
+- **Highway cameras (CCTV):** While the CCTV screen is open, the app downloads
+  photos for the highway you picked from the image server Jalanow.com uses. That
+  server sees your IP address and which highway you chose, never your location.
 - **Android Auto:** Navigation and media run inside Google's Android Auto app;
   OpenCfMoto only receives and relays its video/audio to the dash. Anything
   Android Auto or its apps send is governed by Google's and those apps' terms.

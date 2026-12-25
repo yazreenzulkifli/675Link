@@ -83,6 +83,27 @@ class QrDataTest {
     }
 
     @Test
+    fun action128WithCredentialsNeedsPhoneHotspot() {
+        val qr = QrData.parse(
+            "http://www.carbit.com.cn/down6/645/644/_ylqxos?modelid=44002&sn=test&action=128" +
+                "&ssid=kt_ap_000000&pwd=secret&bm=DD%3A0D%3A30%3A24%3A87%3A6D",
+        )!!
+        assertEquals("kt_ap_000000", qr.ssid)
+        assertEquals("secret", qr.pwd)
+        assertTrue(qr.needsPhoneHotspot)
+    }
+
+    @Test
+    fun hotspotBitDoesNotOverrideSoftApOrP2p() {
+        fun qr(action: Int) = QrData.parse(
+            "http://www.carbit.com.cn/x?action=$action&ssid=CFMOTO-000000&pwd=secret",
+        )!!
+        for (action in listOf(1, 9, 8, 129, 136)) {
+            assertFalse("action=$action", qr(action).needsPhoneHotspot)
+        }
+    }
+
+    @Test
     fun parsesCarbitTokenQr() {
         val qr = QrData.parse("CARBITDC0D3024876D")
         assertNotNull(qr)
@@ -132,5 +153,40 @@ class QrDataTest {
         val hint = QrData.parseFailureHint("http://g.thinkerride.com/download")
         assertNotNull(hint)
         assertTrue(hint!!.contains("Thinkerride", ignoreCase = true) || hint.contains("Kove", ignoreCase = true))
+    }
+
+    @Test
+    fun parsesEylinkWifiDirectQr() {
+        val qr = QrData.parse("http://x.example/?name=DIRECT-ab-ZXMOTO&key=12345678&mac=aa:bb:cc:dd:ee:ff&device=ZXMOTO-999992")
+        assertNotNull(qr)
+        assertEquals("DIRECT-ab-ZXMOTO", qr!!.ssid)
+        assertEquals("12345678", qr.pwd)
+        assertEquals("ZXMOTO-999992", qr.bleName)
+        assertTrue(qr.supportsP2p)
+    }
+
+    @Test
+    fun parsesEylinkApQr() {
+        val qr = QrData.parse("http://x.example/?name=AP&ssid=ZXMOTO-1&pwd=abcd1234&IP=192.168.1.1&port1=8000&port2=8001")
+        assertNotNull(qr)
+        assertEquals("ZXMOTO-1", qr!!.ssid)
+        assertEquals("192.168.1.1", qr.ip)
+        assertEquals("8001", qr.port2)
+        assertTrue(qr.supportsAp)
+    }
+
+    @Test
+    fun parsesEylinkBleOnlyQr() {
+        val qr = QrData.parse("http://x.example/?device=ZXMOTO-999992")
+        assertNotNull(qr)
+        assertEquals("ZXMOTO-999992", qr!!.bleName)
+        assertFalse(qr.supportsAp)
+    }
+
+    @Test
+    fun carbitUrlWithNameIsNotEylink() {
+        val qr = QrData.parse("http://www.carbit.com.cn/?ssid=CFMOTO-1&pwd=pw&action=1&name=CFMOTO-1")
+        assertNotNull(qr)
+        assertNull(qr!!.bleName)
     }
 }

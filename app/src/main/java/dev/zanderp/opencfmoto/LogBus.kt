@@ -30,6 +30,7 @@ object LogBus {
         val safe = if (includeSecrets) msg else LogRedactor.redact(msg)
         val line = "${ts.format(Date())}  $safe"
         sb.append(line).append('\n')
+        LogHistory.append(line)
         if (sb.length > 512 * 1024) sb.delete(0, sb.length - 256 * 1024)
         // Mirror to logcat so the full diagnostic stream is capturable over adb (`adb logcat -s
         // OpenCfMoto:*`) during on-hardware debugging, not just in the in-app log view.

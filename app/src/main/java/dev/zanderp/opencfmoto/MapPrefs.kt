@@ -40,6 +40,8 @@ object MapPrefs {
     private const val KEY_AVOID_TOLLS = "avoid_tolls"
     private const val KEY_AVOID_HIGHWAYS = "avoid_highways"
     private const val KEY_CIRCUIT_KM = "fun_circuit_km"
+    private const val KEY_RAIN_RADAR = "rain_radar"
+    private const val KEY_RAIN_ALERTS = "rain_alerts"
 
     private fun prefs(ctx: Context) =
         ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -141,6 +143,21 @@ object MapPrefs {
 
     fun setFunCircuitKm(ctx: Context, km: Int) {
         prefs(ctx).edit().putInt(KEY_CIRCUIT_KM, km.coerceIn(20, 150)).apply()
+    }
+
+    /** Live rain radar drawn over the map. */
+    fun rainRadar(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_RAIN_RADAR, true)
+
+    fun setRainRadar(ctx: Context, on: Boolean) {
+        prefs(ctx).edit().putBoolean(KEY_RAIN_RADAR, on).apply()
+    }
+
+    /** Warn when rain is expected on the way ([RainWatch]); also covers Android Auto rides. */
+    fun rainAlerts(ctx: Context): Boolean = RainWatch.ENABLED && prefs(ctx).getBoolean(KEY_RAIN_ALERTS, true)
+
+    fun setRainAlerts(ctx: Context, on: Boolean) {
+        prefs(ctx).edit().putBoolean(KEY_RAIN_ALERTS, on).apply()
+        RainWatch.sync(ctx)
     }
 
     /** Snapshot used by [OfflineRouter] for every route request. */

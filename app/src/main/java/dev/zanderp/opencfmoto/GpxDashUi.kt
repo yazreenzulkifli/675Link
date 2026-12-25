@@ -3,10 +3,15 @@
 // Part of OpenCfMoto. Free software under the GNU AGPL v3 or later; see LICENSE and NOTICE.
 package dev.zanderp.opencfmoto
 
+import androidx.core.graphics.ColorUtils
+import android.view.animation.AccelerateDecelerateInterpolator
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -24,12 +29,14 @@ import android.view.Gravity
 import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -50,6 +57,11 @@ class GpxDashUi(
     private val isAlive: () -> Boolean,
     /** True when this dash is projected to the bike HUD: hide the phone-only back/Hub chrome. */
     private val projected: Boolean = false,
+    /**
+     * Phone rain radar. Independent of [GpxSession] and of whatever the bike is showing, so it must
+     * not take over (or clear on close) the touch, handlebar, search or ride-log hooks of the dash.
+     */
+    private val radar: Boolean = false,
 ) {
     private val main = Handler(Looper.getMainLooper())
     private var dash: DashMapEngine? = null
@@ -64,8 +76,12 @@ class GpxDashUi(
     private var locationManager: LocationManager? = null
     private var sensorManager: SensorManager? = null
     private var compassListener: SensorEventListener? = null
+    private var rainBreath: ValueAnimator? = null
     private var released = false
     private val lapTimer = LapTimer()
+    /** Phone rain radar screen: no speedometer, and the camera stays on the radar radius. */
+    private var radarView = radar
+    private var rainListener: ((RainHit?) -> Unit)? = null
     private var gmapsListener: ((GmapsNav.Turn?) -> Unit)? = null
 
     /**
@@ -73,12 +89,12 @@ class GpxDashUi(
      * @return false if session/track invalid (caller should show a placeholder).
      */
     fun bind(): Boolean {
-        if (!GpxSession.active) {
+        if (!radar && !GpxSession.active) {
             log("[GPX] session inactive")
             return false
         }
-        val mode = GpxSession.mode
-        var track = GpxSession.trackFile?.let { f ->
+        val mode = if (radar) GpxSession.Mode.FREE_RIDE else GpxSession.mode
+        var track = (if (radar) null else GpxSession.trackFile)?.let { f ->
             runCatching { GpxParser.parse(f) }.getOrElse { err ->
                 log("[GPX] parse failed: $err"); null
             }
@@ -98,7 +114,7 @@ class GpxDashUi(
         var destArrivedSpoken = false
         var liveMode = mode
         var liveNav = track?.let { GpxNav(it) }
-        var liveDest = GpxSession.destination
+        var liveDest = if (radar) null else GpxSession.destination
         /** Distance to dest when nav first got a GPS fix — blocks fake "Arrived" on reopen. */
         var navStartDistM: Double? = null
         var navEngageElapsedRealtime = if (mode == GpxSession.Mode.NAV_TO && GpxSession.navStartedAtMs > 0L) {
@@ -126,6 +142,7 @@ class GpxDashUi(
             insetT = bars.top
             insetR = bars.right
             insetB = bars.bottom
+            dash?.setBottomInset(insetB)
             v.setPadding(0, 0, 0, 0)
             adaptChromeLayout(lastNavigating)
             insets
@@ -133,6 +150,7 @@ class GpxDashUi(
         ViewCompat.requestApplyInsets(root)
         val mapHost = root.findViewById<FrameLayout>(R.id.gpx_map_host)
         val dashLocal = DashMapEngine(context, mapHost).also { dash = it }
+        if (radar) dashLocal.setRadarView(true)
         dashLocal.setBuildings3d(buildings3d)
         dashLocal.onCreate(null)
         dashLocal.onResume()
@@ -372,9 +390,12 @@ class GpxDashUi(
         }
 
         var follow = true
-        var headingUp = true
+        var headingUp = !radarView
         var speedZoom = true
         var inPreview = false
+        /** Radar screen: a searched or long-pressed place, only to see whether it rains there. */
+        var radarPin: MapPlace? = null
+        var onRadarPin: () -> Unit = {}
         /** Long-press pin: save/home/marker only — no route / Go until opened from search. */
         var pinSetupOnly = false
         var lastMapBearing = 0f
@@ -452,7 +473,7 @@ class GpxDashUi(
                 applyPreviewModeChrome()
             }
             if (!navigating) {
-                searchPillText.text = pendingPlace?.name?.takeIf { inPreview } ?: "Search here"
+                searchPillText.text = pendingPlace?.name?.takeIf { inPreview } ?: radarPin?.name ?: "Search here"
             } else if (maneuverRow.visibility != View.VISIBLE || cueView.text.isNullOrBlank()) {
                 // Never leave an empty black top bar while riding — seed destination until GPS fills turns.
                 maneuverRow.visibility = View.VISIBLE
@@ -519,6 +540,16 @@ class GpxDashUi(
                 MapPrefs.routeMode(context),
                 R.id.gpx_route_fast to RouteMode.FAST,
                 R.id.gpx_route_fun to RouteMode.FUN,
+            )
+            highlight(
+                MapPrefs.rainRadar(context),
+                R.id.gpx_rain_radar_on to true,
+                R.id.gpx_rain_radar_off to false,
+            )
+            highlight(
+                MapPrefs.rainAlerts(context),
+                R.id.gpx_rain_alert_on to true,
+                R.id.gpx_rain_alert_off to false,
             )
             highlight(
                 MapPrefs.avoidTolls(context),
@@ -610,7 +641,7 @@ class GpxDashUi(
         }
         val recenter = object : Runnable {
             override fun run() {
-                if (!isAlive() || released) return
+                if (!isAlive() || released || radarPin != null) return
                 if (!follow) {
                     follow = true
                     followBtn.text = "Follow on"
@@ -622,7 +653,8 @@ class GpxDashUi(
             follow = false
             followBtn.text = "Free pan"
             main.removeCallbacks(recenter)
-            main.postDelayed(recenter, 12_000L)
+            // The radar stays where it was dragged; its location button goes back.
+            if (!radarView) main.postDelayed(recenter, 12_000L)
         }
         fun cancelPreview() {
             inPreview = false
@@ -636,6 +668,7 @@ class GpxDashUi(
             dashLocal.clearPreviewRoute()
             dashLocal.setDestination(liveDest)
             refreshChrome()
+            if (radarView) root.findViewById<View>(R.id.gpx_btn_recenter).performClick()
         }
         fun startNavigationTo(place: MapPlace) {
             val cached = pendingRoute
@@ -657,6 +690,13 @@ class GpxDashUi(
             follow = true
             speedZoom = true
             headingUp = true // Waze-style chase on Go (overview was north-up only for preview)
+            if (radarView) {
+                // Navigating now: back to the normal riding map.
+                radarView = false
+                dashLocal.setRadarView(false)
+                root.findViewById<View>(R.id.gpx_btn_north).visibility = View.VISIBLE
+                adaptChromeLayout(lastNavigating)
+            }
             hideSheets()
             hideArriveCard()
             refreshPins()
@@ -762,7 +802,18 @@ class GpxDashUi(
             }
             onChromeFocus?.invoke("go")
         }
+        fun showRadarPin(place: MapPlace) {
+            radarPin = place
+            follow = false
+            hideSheets()
+            hideArriveCard()
+            dashLocal.setDestination(place)
+            dashLocal.showRadarAt(place.lat, place.lon)
+            refreshChrome()
+            onRadarPin()
+        }
         fun showPinSetup(place: MapPlace) {
+            if (radarView) return showRadarPin(place)
             pinSetupOnly = true
             pendingPlace = place
             pendingRoute = null
@@ -789,6 +840,7 @@ class GpxDashUi(
             statusView.text = "Save this pin — open it later to navigate"
         }
         fun previewPlace(place: MapPlace) {
+            if (radarView) return showRadarPin(place)
             pinSetupOnly = false
             pendingPlace = place
             pendingRoute = null
@@ -1244,6 +1296,12 @@ class GpxDashUi(
             closePill.setOnClickListener { (context as? Activity)?.finish() }
         }
         root.findViewById<View>(R.id.gpx_btn_recenter).setOnClickListener {
+            if (radarPin != null) {
+                radarPin = null
+                dashLocal.setDestination(liveDest)
+                refreshChrome()
+                onRadarPin()
+            }
             follow = true
             followBtn.text = "Follow on"
             main.removeCallbacks(recenter)
@@ -1264,6 +1322,386 @@ class GpxDashUi(
                 statusView.text = "No GPS yet — wait for a fix"
             }
         }
+        // Rain is phone-only: the bike's dash gets no radar, banner or rain settings.
+        root.findViewById<View>(R.id.gpx_rain_settings)?.visibility = if (projected) View.GONE else View.VISIBLE
+        if (!projected) {
+            // Rain radar: warning banner + image time / playback pill, under the search pill or turn card.
+            val density = root.resources.displayMetrics.density
+            fun rainPill(color: Int, sp: Float) = TextView(context).apply {
+                textSize = sp
+                setTextColor(0xFFFFFFFF.toInt())
+                background = GradientDrawable().apply {
+                    setColor(color)
+                    cornerRadius = 18 * density
+                }
+                setPadding((14 * density).toInt(), (8 * density).toInt(), (14 * density).toInt(), (8 * density).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).also { it.bottomMargin = (6 * density).toInt() }
+                visibility = View.GONE
+            }
+            val rainBanner = rainPill(RAIN_BLUE, 16f).apply {
+                setTypeface(typeface, Typeface.BOLD)
+                val icon = ContextCompat.getDrawable(context, R.drawable.ic_rain)
+                val px = (22 * density).toInt()
+                icon?.setBounds(0, 0, px, px)
+                setCompoundDrawablesRelative(icon, null, null, null)
+                compoundDrawablePadding = (8 * density).toInt()
+            }
+            // Rain at the checked spot: the label breathes. It only shrinks, so nothing clips it.
+            val breath = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 1_100L
+                repeatCount = ValueAnimator.INFINITE
+                repeatMode = ValueAnimator.REVERSE
+                interpolator = AccelerateDecelerateInterpolator()
+                addUpdateListener {
+                    val f = it.animatedValue as Float
+                    rainBanner.scaleX = 1f - 0.07f * f
+                    rainBanner.scaleY = 1f - 0.07f * f
+                    (rainBanner.background as? GradientDrawable)
+                        ?.setColor(ColorUtils.blendARGB(RAIN_RED, RAIN_RED_BRIGHT, f))
+                }
+            }
+            rainBreath = breath
+            fun tintBanner(color: Int, breathe: Boolean = false) {
+                if (breathe && breath.isStarted) return
+                breath.cancel()
+                rainBanner.scaleX = 1f
+                rainBanner.scaleY = 1f
+                (rainBanner.background as? GradientDrawable)?.setColor(color)
+                if (breathe) breath.start()
+            }
+            val rainStrip = rainPill(0xE01E2430.toInt(), 13f).apply {
+                isClickable = true
+                isFocusable = true
+                contentDescription = context.getString(R.string.rain_strip_play)
+            }
+            val rainBox = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(rainBanner)
+                if (!radarView) addView(rainStrip)
+            }
+            // Radar screen: a home-screen style card at the bottom centre, time on top, colours below.
+            val radarCard = LinearLayout(context)
+            val hoursBox = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = View.GONE
+                isClickable = true
+                // Border only: a shadow would show through the glass, and over the search panel.
+                background = GradientDrawable().apply {
+                    setColor(CARD_GLASS)
+                    setStroke(density.toInt().coerceAtLeast(1), ContextCompat.getColor(context, R.color.home_border))
+                    cornerRadius = 18 * density
+                }
+            }
+            var hoursKey = ""
+            var hoursShown: List<HourWeather> = emptyList()
+            /** The next hours at the checked place; cheap to call often, the answer is cached. */
+            fun refreshHours(lat: Double, lon: Double) {
+                val key = HourlyForecast.key(lat, lon)
+                if (key != hoursKey) hoursBox.alpha = 0.35f // still the previous place
+                hoursKey = key
+                HourlyForecast.io.execute {
+                    if (key != hoursKey) return@execute
+                    val hours = HourlyForecast.load(key)
+                    main.post {
+                        if (!isAlive() || released || key != hoursKey) return@post
+                        hoursBox.alpha = 1f
+                        if (hours == hoursShown) return@post
+                        hoursShown = hours
+                        fillHours(hoursBox, hours, density)
+                    }
+                }
+            }
+            if (radarView) {
+                rainStrip.apply {
+                    textSize = 14f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    setTextColor(ContextCompat.getColor(context, R.color.home_text))
+                    background = null
+                    gravity = Gravity.CENTER
+                    minHeight = (48 * density).toInt()
+                    setPadding((18 * density).toInt(), 0, (18 * density).toInt(), 0)
+                }
+                radarCard.apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    background = GradientDrawable().apply {
+                        setColor(CARD_GLASS)
+                        setStroke(density.toInt().coerceAtLeast(1), ContextCompat.getColor(context, R.color.home_border))
+                        cornerRadius = 24 * density
+                    }
+                    isClickable = true // taps between the labels must not reach the map
+                    addView(rainStrip, LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ))
+                    addView(rainLegend(density), LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ))
+                }
+                (root as? ViewGroup)?.let { it.addView(radarCard, it.indexOfChild(mapHost) + 1, FrameLayout.LayoutParams(
+                    // Fixed width: keeps still while the time changes, and clear of the map credit.
+                    (290 * density).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
+                )) }
+                (root as? ViewGroup)?.let { it.addView(hoursBox, it.indexOfChild(mapHost) + 1, FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START,
+                )) }
+            }
+            (root as? ViewGroup)?.let { it.addView(rainBox, it.indexOfChild(mapHost) + 1, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                // Radar screen: the rain banner sits just above the time pill, not in the top corner.
+                if (radarView) Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL else Gravity.TOP or Gravity.START,
+            )) }
+            // Follow whichever top card is showing; translation avoids another layout pass.
+            val placeRain = ViewTreeObserver.OnGlobalLayoutListener {
+                val up = -(insetB + 16 * density)
+                if (radarView && radarCard.translationY != up) radarCard.translationY = up
+                if (radarView && searchPill.width > 0) {
+                    // The forecast is only as wide as its hours, centred just below the search bar.
+                    val hy = searchPill.bottom + 8 * density
+                    if (hoursBox.translationY != hy) hoursBox.translationY = hy
+                    val hx = searchPill.left + (searchPill.width - hoursBox.width) / 2f
+                    if (hoursBox.translationX != hx) hoursBox.translationX = hx
+                }
+                val above = if (hud.visibility == View.VISIBLE) hud else searchPill
+                val y = if (radarView) {
+                    // rainPill's own 6dp bottom margin is the gap to the card.
+                    if (radarCard.visibility == View.VISIBLE) up - radarCard.height else up
+                } else (if (above.visibility == View.VISIBLE) above.bottom else insetT) + 8 * density
+                val x = if (radarView) 0f else 12 * density + insetL
+                if (rainBox.translationY != y) rainBox.translationY = y
+                if (rainBox.translationX != x) rainBox.translationX = x
+            }
+            root.viewTreeObserver.addOnGlobalLayoutListener(placeRain)
+
+            var radarIndex: RainRadar.Index? = null
+            var radarFrame = -1 // playback position; -1 = showing the latest image
+            var autoplay = radarView
+            val clock = android.text.format.DateFormat.getTimeFormat(context)
+            // The setting is for the riding map; opening the radar screen is asking for the radar.
+            fun radarOn() = radarView || MapPrefs.rainRadar(context)
+            // Play / stop, on top of the round map buttons.
+            val playBtn = ImageButton(context).apply {
+                setBackgroundResource(R.drawable.bg_fab_circle)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                val p = (11 * density).toInt()
+                setPadding(p, p, p, p)
+                setOnClickListener { rainStrip.performClick() }
+            }
+            if (radarView) {
+                val size = (46 * density).toInt()
+                root.findViewById<LinearLayout>(R.id.gpx_quick_bar).addView(
+                    playBtn, 0,
+                    LinearLayout.LayoutParams(size, size).also { it.bottomMargin = (6 * density).toInt() },
+                )
+            }
+            fun paintRain() {
+                val on = radarOn()
+                val ix = radarIndex
+                rainStrip.visibility = if (on) View.VISIBLE else View.GONE
+                radarCard.visibility = rainStrip.visibility
+                playBtn.visibility = rainStrip.visibility
+                playBtn.setImageResource(if (radarFrame >= 0) R.drawable.ic_stop else R.drawable.ic_trip_play)
+                playBtn.setColorFilter(0xFFFFFFFF.toInt())
+                playBtn.contentDescription = context.getString(if (radarFrame >= 0) R.string.rain_stop else R.string.rain_play)
+                if (!on || ix == null) {
+                    dashLocal.setRadar(null)
+                    rainStrip.text = context.getString(R.string.rain_strip_none)
+                    return
+                }
+                val playing = radarFrame >= 0
+                val frame = ix.replay.getOrNull(radarFrame) ?: ix.latest
+                dashLocal.setRadar(ix, frame, preload = playing)
+                val old = System.currentTimeMillis() / 1000 - ix.latest.timeSec > 30 * 60
+                val label = context.getString(
+                    when {
+                        playing -> R.string.rain_strip
+                        old -> R.string.rain_strip_old
+                        else -> R.string.rain_strip_live
+                    },
+                    clock.format(java.util.Date(frame.timeSec * 1000)),
+                )
+                if (radarView) {
+                    rainStrip.text = if (playing || old) label else context.getString(
+                        R.string.rain_strip_now,
+                        clock.format(java.util.Date()),
+                        clock.format(java.util.Date(frame.timeSec * 1000)),
+                    )
+                } else {
+                    rainStrip.text = (if (playing) "■  " else "▶  ") + label
+                }
+            }
+            // Keeps the clock on the stopped label right, turning over with the minute.
+            val clockTick = object : Runnable {
+                override fun run() {
+                    if (!isAlive() || released) return
+                    if (radarFrame < 0) paintRain()
+                    main.postDelayed(this, 60_000L - System.currentTimeMillis() % 60_000L + 50L)
+                }
+            }
+            val radarPoll = object : Runnable {
+                override fun run() {
+                    if (!isAlive() || released) return
+                    main.postDelayed(this, 60_000L)
+                    if (!radarOn()) return
+                    RainRadar.io.execute {
+                        val ix = RainRadar.refresh()
+                        main.post {
+                            if (!isAlive() || released) return@post
+                            // Don't swap the list out from under a running playback.
+                            if (radarFrame < 0) {
+                                radarIndex = ix
+                                paintRain()
+                                if (autoplay && ix != null) {
+                                    autoplay = false
+                                    rainStrip.performClick()
+                                }
+                            }
+                            onRadarPin()
+                        }
+                    }
+                }
+            }
+            val radarPlay = object : Runnable {
+                override fun run() {
+                    val ix = radarIndex
+                    if (!isAlive() || released || radarFrame < 0) return
+                    if (ix == null || (follow && !radarView) || !radarOn()) {
+                        radarFrame = -1
+                        paintRain()
+                        return
+                    }
+                    if (!radarView) main.removeCallbacks(recenter)
+                    if (radarFrame >= ix.replay.lastIndex) {
+                        // Loop until tapped, picking up any image that arrived meanwhile.
+                        radarIndex = RainRadar.index ?: ix
+                        radarFrame = 0
+                    } else {
+                        radarFrame++
+                    }
+                    paintRain()
+                    // Hold on the newest image so "now" is obvious.
+                    main.postDelayed(this, if (radarFrame == radarIndex?.replay?.lastIndex) 2_000L else 600L)
+                }
+            }
+            rainStrip.setOnClickListener {
+                val ix = radarIndex
+                if (radarFrame >= 0) {
+                    main.removeCallbacks(radarPlay)
+                    radarFrame = -1
+                    radarIndex = RainRadar.index ?: ix // an image may have arrived during playback
+                    paintRain()
+                    if (!radarView) root.findViewById<View>(R.id.gpx_btn_recenter).performClick()
+                    return@setOnClickListener
+                }
+                if (ix == null) {
+                    main.removeCallbacks(radarPoll)
+                    radarPoll.run()
+                    return@setOnClickListener
+                }
+                // Zoom out far enough to see weather; free pan recenters by itself afterwards.
+                if (!radarView) {
+                    bumpFreePan()
+                    dashLocal.resetNorth()
+                    lastLoc?.let { dashLocal.setCenter(it.latitude, it.longitude, 8.0) }
+                }
+                radarFrame = 0
+                paintRain()
+                // Give the older images a moment to load before moving through them.
+                main.postDelayed(radarPlay, 1_500L)
+            }
+            fun setRadarOn(on: Boolean) {
+                MapPrefs.setRainRadar(context, on)
+                radarFrame = -1
+                paintRain()
+                refreshSettingsLabels()
+                if (on) {
+                    main.removeCallbacks(radarPoll)
+                    radarPoll.run()
+                }
+            }
+            fun setRainAlertsOn(on: Boolean) {
+                MapPrefs.setRainAlerts(context, on)
+                refreshSettingsLabels()
+            }
+            root.findViewById<View>(R.id.gpx_rain_radar_on)?.setOnClickListener { setRadarOn(true) }
+            root.findViewById<View>(R.id.gpx_rain_radar_off)?.setOnClickListener { setRadarOn(false) }
+            root.findViewById<View>(R.id.gpx_rain_alert_on)?.setOnClickListener { setRainAlertsOn(true) }
+            root.findViewById<View>(R.id.gpx_rain_alert_off)?.setOnClickListener { setRainAlertsOn(false) }
+            root.findViewById<View>(R.id.gpx_rain_credit)?.setOnClickListener {
+                try {
+                    context.startActivity(
+                        android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(RainRadar.SITE_URL)),
+                    )
+                } catch (_: Exception) {}
+            }
+            var lastHit: RainHit? = null
+            rainListener = { hit: RainHit? ->
+                if (!released) {
+                    lastHit = hit
+                    rainBanner.visibility = if (hit == null) View.GONE else View.VISIBLE
+                    if (hit != null) {
+                        rainBanner.text = RainWatch.describe(context, hit)
+                        tintBanner(if (hit.heavy) RAIN_RED else RAIN_BLUE)
+                    } else if (radarView) {
+                        onRadarPin() // no warning: fall back to the "rain here now?" status
+                    }
+                }
+            }.also { RainWatch.addListener(it) }
+            var checkedPin: MapPlace? = null
+            onRadarPin = {
+                val pin = radarPin
+                if (pin != null && pin != checkedPin) {
+                    rainBanner.text = context.getString(R.string.rain_place_checking)
+                    tintBanner(RAIN_UNKNOWN)
+                    rainBanner.visibility = View.VISIBLE
+                }
+                checkedPin = pin
+                // No pin on the radar screen: report on where the rider is.
+                val here = if (radarView) lastLoc else null
+                val lat = pin?.lat ?: here?.latitude
+                val lon = pin?.lon ?: here?.longitude
+                if (radarView && lat != null && lon != null) refreshHours(lat, lon)
+                if (pin == null && lastHit != null) {
+                    // A rain warning is showing; it says more than "here now".
+                } else if (lat == null || lon == null) {
+                    tintBanner(RAIN_UNKNOWN)
+                    rainBanner.visibility = View.GONE
+                } else {
+                    RainRadar.io.execute {
+                        val rain = try {
+                            RainWatch.placeRain(lat, lon)
+                        } catch (e: Exception) {
+                            log("[RAIN] place check failed: $e")
+                            RainWatch.PlaceRain.UNKNOWN
+                        }
+                        main.post {
+                            if (!isAlive() || released || radarPin != pin) return@post
+                            if (pin == null && lastHit != null) return@post
+                            val (label, color) = when (rain) {
+                                RainWatch.PlaceRain.RAIN -> R.string.rain_place_yes to RAIN_RED
+                                RainWatch.PlaceRain.HEAVY -> R.string.rain_place_heavy to RAIN_RED
+                                RainWatch.PlaceRain.DRY -> R.string.rain_place_no to RAIN_DRY
+                                RainWatch.PlaceRain.UNKNOWN -> R.string.rain_place_unknown to RAIN_UNKNOWN
+                            }
+                            rainBanner.text = context.getString(label)
+                            tintBanner(color, breathe = color == RAIN_RED)
+                            rainBanner.visibility = View.VISIBLE
+                        }
+                    }
+                }
+            }
+            paintRain()
+            radarPoll.run()
+            if (radarView) clockTick.run()
+            if (radarView) {
+                // The radar is always north-up, and has no use for the riding menu.
+                root.findViewById<View>(R.id.gpx_btn_north).visibility = View.GONE
+                root.findViewById<View>(R.id.gpx_open_menu).visibility = View.GONE
+            }
+        }
+
         root.findViewById<View>(R.id.gpx_btn_overview).setOnClickListener {
             bumpFreePan()
             follow = false
@@ -1333,7 +1771,7 @@ class GpxDashUi(
         root.findViewById<View>(R.id.gpx_search_close).setOnClickListener { hideSheets() }
         dimmer.setOnClickListener { hideSheets() }
         // Phone → dash search bridge: the phone keyboard types into this (projected) search.
-        DashRemote.setHandler { q ->
+        if (!radar) DashRemote.setHandler { q ->
             main.post {
                 if (!isAlive() || released) return@post
                 menuPanel.visibility = View.GONE
@@ -1845,7 +2283,7 @@ class GpxDashUi(
                 log("[LAP] armed at ${loc.latitude},${loc.longitude}")
             }
         }
-        if (GpxSession.pendingCircuit) {
+        if (!radar && GpxSession.pendingCircuit) {
             GpxSession.pendingCircuit = false
             main.postDelayed({
                 if (!isAlive() || released) return@postDelayed
@@ -1917,7 +2355,7 @@ class GpxDashUi(
             }
         }
 
-        GpxSession.setTouchTarget(root)
+        if (!radar) GpxSession.setTouchTarget(root)
 
         // Handlebar / Controls pad → same ButtonMap actions as AA (knob = focus, Select = OK).
         if (projected) {
@@ -2384,7 +2822,10 @@ class GpxDashUi(
         val listener = object : LocationListener {
             override fun onLocationChanged(loc: Location) {
                 if (!isAlive() || released) return
+                val firstFix = lastLoc == null
                 lastLoc = loc
+                // Radar screen: say whether it rains here as soon as we know where "here" is.
+                if (firstFix && radarView) onRadarPin()
                 syncPlacesIfChanged()
                 val speedKmhEarly = loc.speed * 3.6f
                 chipSpeed.text = GpxNav.formatSpeed(speedKmhEarly, units)
@@ -2546,7 +2987,7 @@ class GpxDashUi(
             statusView.text = "GPS error"
         }
         // Same auto-log path as AA projection — rides on the built-in map land in Saved trips.
-        TripAutoLog.setMapUiLive(context, true)
+        if (!radar) TripAutoLog.setMapUiLive(context, true)
         return true
     }
 
@@ -2727,7 +3168,7 @@ class GpxDashUi(
                 leftMargin = 0
             }
             // Horizontal speed + limit, flush with the metrics bar bottom, left of the FAB lane.
-            speedChip?.visibility = View.VISIBLE
+            speedChip?.visibility = if (radarView) View.GONE else View.VISIBLE
             val gauge = speedChip?.findViewById<View>(R.id.gpx_chip_speed)?.parent as? View
             if (projected && gauge != null) {
                 val glp = gauge.layoutParams
@@ -2840,7 +3281,7 @@ class GpxDashUi(
             }
             fabs.bringToFront()
             // Gauge sits under the top banner while navigating (banner is full-bleed).
-            speedChip?.visibility = View.VISIBLE
+            speedChip?.visibility = if (radarView) View.GONE else View.VISIBLE
             root.findViewById<TextView>(R.id.gpx_chip_speed)?.textSize = 36f
             root.findViewById<TextView>(R.id.gpx_chip_speed_unit)?.textSize = 12f
             root.findViewById<TextView>(R.id.gpx_chip_limit)?.textSize = 20f
@@ -2873,15 +3314,111 @@ class GpxDashUi(
         speedChip?.requestLayout()
     }
 
+    /** What the radar colours mean: one colour bar and word per rain strength. */
+    private fun fillHours(box: LinearLayout, hours: List<HourWeather>, density: Float) {
+        box.removeAllViews()
+        box.visibility = if (hours.isEmpty()) View.GONE else View.VISIBLE
+        if (hours.isEmpty()) return
+        fun dp(v: Int) = (v * density).toInt()
+        val dark = ContextCompat.getColor(context, R.color.home_text)
+        fun label(s: String, sp: Float, color: Int, weight: Int) = TextView(context).apply {
+            text = s
+            textSize = sp
+            maxLines = 1
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            setTextColor(color)
+            setTypeface(typeface, weight)
+        }
+        val pattern = if (android.text.format.DateFormat.is24HourFormat(context)) "HH:mm" else "h a"
+        val clock = java.text.SimpleDateFormat(pattern, java.util.Locale.getDefault())
+        val row = LinearLayout(context).apply { setPadding(dp(8), dp(7), dp(8), dp(3)) }
+        for (h in hours) {
+            val time = clock.format(java.util.Date(h.timeSec * 1000))
+            val t = if (MapPrefs.units(context) == MapUnits.IMPERIAL) h.tempC * 9 / 5 + 32 else h.tempC
+            val temp = "${Math.round(t)}°"
+            val chance = h.rainPct?.let { "$it%" } ?: "–"
+            val (icon, name) = HourlyForecast.look(h.code, h.day)
+            row.addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                minimumWidth = dp(60)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                contentDescription = context.getString(R.string.wx_hour_desc, time, context.getString(name), temp, chance)
+                addView(label(time, 11f, dark, Typeface.BOLD))
+                addView(LinearLayout(context).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(ImageView(context).apply { setImageResource(icon) }, LinearLayout.LayoutParams(dp(24), dp(24)))
+                    addView(label(temp, 15f, dark, Typeface.BOLD).apply { setPadding(dp(3), 0, 0, 0) })
+                }, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).also { it.topMargin = dp(1) })
+                addView(label(chance, 11f, dark, Typeface.NORMAL).apply {
+                    val drop = ContextCompat.getDrawable(context, R.drawable.ic_wx_drop)
+                    drop?.setBounds(0, 0, dp(11), dp(11))
+                    setCompoundDrawablesRelative(drop, null, null, null)
+                    compoundDrawablePadding = dp(2)
+                    setPadding(0, dp(1), 0, 0)
+                }, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+                ))
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        }
+        box.addView(row)
+        box.addView(label(context.getString(R.string.wx_credit), 9f, dark, Typeface.NORMAL).apply {
+            setPadding(0, 0, 0, dp(6))
+            setOnClickListener {
+                try {
+                    context.startActivity(
+                        android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(HourlyForecast.SITE_URL)),
+                    )
+                } catch (_: Exception) {}
+            }
+        })
+    }
+
+    private fun rainLegend(density: Float) = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        setPadding((12 * density).toInt(), 0, (12 * density).toInt(), (10 * density).toInt())
+        // The rain is drawn see-through on a light map, so fade the bars the same way.
+        fun seen(rgb: Int) = androidx.core.graphics.ColorUtils.blendARGB(0xFFF2F2F2.toInt(), 0xFF000000.toInt() or rgb, 0.75f)
+        for ((label, from, to) in RainPalette.LEGEND) {
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(View(context).apply {
+                    background = GradientDrawable(
+                        GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(seen(from), seen(to)),
+                    ).apply { cornerRadius = 3 * density }
+                }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (8 * density).toInt()))
+                addView(TextView(context).apply {
+                    setText(label)
+                    textSize = 11f
+                    maxLines = 1
+                    gravity = Gravity.CENTER
+                    setTextColor(ContextCompat.getColor(context, R.color.home_text))
+                    setPadding(0, (3 * density).toInt(), 0, 0)
+                })
+            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).also {
+                it.marginStart = (2 * density).toInt()
+                it.marginEnd = (2 * density).toInt()
+            })
+        }
+    }
+
     fun release() {
         if (released) return
         released = true
         lapTimer.stop()
+        rainListener?.let { RainWatch.removeListener(it) }
+        rainListener = null
         gmapsListener?.let { GmapsNav.removeListener(it) }
         gmapsListener = null
-        MapInputBridge.clear()
-        DashRemote.setHandler(null)
+        if (!radar) {
+            MapInputBridge.clear()
+            DashRemote.setHandler(null)
+        }
         main.removeCallbacksAndMessages(null)
+        rainBreath?.cancel()
         locationListener?.let { listener ->
             try { locationManager?.removeUpdates(listener) } catch (_: Exception) {}
         }
@@ -2899,8 +3436,19 @@ class GpxDashUi(
             dash?.onDestroy()
         } catch (_: Exception) {}
         dash = null
+        if (radar) return
         GpxSession.clearTouchTarget()
         // End map-side auto-log unless AA is still streaming (shared recorder stays up then).
         TripAutoLog.setMapUiLive(context, false)
+    }
+
+    private companion object {
+        /** White the map shines through; text on it stays readable over dark rain. */
+        const val CARD_GLASS = 0xBFFFFFFF.toInt()
+        const val RAIN_BLUE = 0xFF1565C0.toInt()
+        const val RAIN_RED = 0xFFC62828.toInt()
+        const val RAIN_RED_BRIGHT = 0xFFEF3B36.toInt()
+        const val RAIN_DRY = 0xFF2E7D32.toInt()
+        const val RAIN_UNKNOWN = 0xFF455A64.toInt()
     }
 }

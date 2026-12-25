@@ -458,10 +458,18 @@ class MainActivity : AppCompatActivity() {
         }
         // Bottom dock: Dash view / Controls / Map / Mirror, icon above label.
         (findViewById<View>(R.id.btn_hud_view) as? MaterialButton)?.asIconTopTile(R.drawable.ic_speed)
-        (findViewById<View>(R.id.btn_devices) as? MaterialButton)?.asIconTopTile(R.drawable.ic_devices)
+        for ((id, icon) in listOf(R.id.btn_devices to R.drawable.ic_devices, R.id.btn_trip to R.drawable.ic_ride)) {
+            (findViewById<View>(id) as? MaterialButton)?.apply {
+                setIconResource(icon)
+                backgroundTintList = null
+                setBackgroundResource(R.drawable.home_cta_gradient)
+            }
+        }
         (findViewById<View>(R.id.btn_gpx) as? MaterialButton)?.asIconTopTile(R.drawable.ic_place)
         (findViewById<View>(R.id.btn_mirror_start) as? MaterialButton)?.asIconTopTile(R.drawable.ic_cast)
-        (findViewById<View>(R.id.btn_usb_car) as? MaterialButton)?.asIconTopTile(R.drawable.ic_usb)
+        (findViewById<View>(R.id.btn_rain_radar) as? MaterialButton)?.asIconTopTile(R.drawable.ic_rain)
+        (findViewById<View>(R.id.btn_cctv) as? MaterialButton)?.asIconTopTile(R.drawable.ic_cctv)
+        findViewById<View>(R.id.btn_intercom).setOnClickListener { IntercomActivity.start(this) }
         (findViewById<View>(R.id.btn_aa_stop) as? MaterialButton)?.setIconResource(R.drawable.ic_stop)
         // Pair TFT card "+ Scan QR" and field-guide utility buttons.
         (findViewById<View>(R.id.btn_aa_start) as? MaterialButton)?.isSingleLine = true
@@ -494,7 +502,6 @@ class MainActivity : AppCompatActivity() {
             isSingleLine = true
         }
         (findViewById<View>(R.id.btn_controls) as? MaterialButton)?.asFooterLink(R.drawable.ic_devices)
-        (findViewById<View>(R.id.btn_trip) as? MaterialButton)?.asFooterLink(R.drawable.ic_ride)
         (toggleLogBtn as? MaterialButton)?.asFooterLink(R.drawable.ic_logs)
 
         // All components (bike PXC, Android Auto receiver, video pipeline — including those
@@ -699,6 +706,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
         findViewById<View>(R.id.btn_open_aa)?.setOnClickListener { openAndroidAuto() }
+        findViewById<View>(R.id.btn_rain_radar).setOnClickListener { openRainRadar() }
+        findViewById<View>(R.id.btn_cctv).setOnClickListener { HighwayCamsActivity.start(this) }
         // Head unit card: tap → Android Auto (⋮ → Start/Stop head unit server lives there).
         findViewById<View>(R.id.tel_unit_card)?.apply {
             isClickable = true
@@ -1293,7 +1302,7 @@ class MainActivity : AppCompatActivity() {
         }
         val tint = android.content.res.ColorStateList.valueOf(badgeColor)
         findViewById<View>(R.id.home_status_dot)?.backgroundTintList = tint
-        // Pill background = the badge colour at ~15% opacity.
+        // Pill background = the badge colwhaour at ~15% opacity.
         findViewById<View>(R.id.home_status_badge_wrap)?.backgroundTintList =
             android.content.res.ColorStateList.valueOf((badgeColor and 0x00FFFFFF) or 0x26000000)
     }
@@ -1315,7 +1324,7 @@ class MainActivity : AppCompatActivity() {
         }
         val cyan = ContextCompat.getColor(this, R.color.home_cyan)
         val idle = ContextCompat.getColor(this, R.color.home_text_2)
-        for (id in intArrayOf(R.id.btn_hud_view, R.id.btn_devices, R.id.btn_gpx, R.id.btn_mirror_start, R.id.btn_usb_car)) {
+        for (id in intArrayOf(R.id.btn_hud_view, R.id.btn_gpx, R.id.btn_mirror_start, R.id.btn_rain_radar, R.id.btn_cctv)) {
             (findViewById<View>(id) as? MaterialButton)?.apply {
                 val on = id == activeDock
                 backgroundTintList = android.content.res.ColorStateList.valueOf(
@@ -1564,8 +1573,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Home hero photo variants; tapping the photo cycles through them (choice is remembered). */
-    private val bikePhotos = intArrayOf(R.drawable.home_bike_photo, R.drawable.home_bike_photo_srr)
-    private val bikePhotoNames = arrayOf("675NK", "675SR-R")
+    private val bikePhotos = intArrayOf(R.drawable.home_bike_photo, R.drawable.home_bike_photo_srr, R.drawable.home_bike_photo_zontes)
+    private val bikePhotoNames = arrayOf("675NK", "675SR-R", "Zontes 368")
     private var bikePhotoIndex = 0
     private var heroPager: androidx.viewpager2.widget.ViewPager2? = null
     private var lastSelRaw: String? = null
@@ -1637,11 +1646,156 @@ class MainActivity : AppCompatActivity() {
     /** Move the hero to the page of the selected device (car → box 2, otherwise the bike box). */
     private fun syncHeroPage() {
         val pager = heroPager ?: return
-        val want = if (UsbCar.isUsb(BikeMemory.selected(this)?.qr)) 1 else 0
+        val want = when {
+            UsbCar.isUsb(BikeMemory.selected(this)?.qr) -> 1
+            pager.currentItem == 2 -> 2 // the ZXMOTO tab is a bike box too; don't pull it back to page 0
+            else -> 0
+        }
         if (pager.currentItem == want) return
         heroSyncing = true
         pager.setCurrentItem(want, true)
         pager.postDelayed({ heroSyncing = false }, 400)
+    }
+
+    private var zxStatusView: TextView? = null
+    private val zxScanBtn by lazy { TextView(this) }
+    private var zxScanning = false
+    private val zxFound = LinkedHashMap<String, String>() // BLE address -> name
+    private val zxSeen = HashSet<String>()
+
+    private val zxPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { granted ->
+        log("ZX BLE permissions: $granted")
+        if (granted.values.all { it }) startZxBleScan()
+        else Toast.makeText(this, R.string.zx_need_permission, Toast.LENGTH_LONG).show()
+    }
+
+    /** Scan ~8 s for BLE devices that look like a ZXMOTO / EYLink dash, then let the rider pick one. */
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun startZxBleScan() {
+        if (zxScanning) return
+        val need = if (android.os.Build.VERSION.SDK_INT >= 31)
+            arrayOf(android.Manifest.permission.BLUETOOTH_SCAN, android.Manifest.permission.BLUETOOTH_CONNECT)
+        else arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION)
+        if (need.any { ContextCompat.checkSelfPermission(this, it) != android.content.pm.PackageManager.PERMISSION_GRANTED }) {
+            zxPermLauncher.launch(need)
+            return
+        }
+        val adapter = (getSystemService(android.content.Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager)?.adapter
+        val scanner = if (adapter?.isEnabled == true) adapter.bluetoothLeScanner else null
+        if (scanner == null) {
+            log("ZX BLE scan: Bluetooth off or no LE scanner (adapter=${adapter != null})")
+            Toast.makeText(this, R.string.zx_bt_off, Toast.LENGTH_LONG).show()
+            return
+        }
+        zxFound.clear()
+        zxSeen.clear()
+        log("ZX BLE scan started (8 s)")
+        zxScanning = true
+        zxScanBtn.setText(R.string.zx_scanning)
+        val cb = object : android.bluetooth.le.ScanCallback() {
+            override fun onScanResult(callbackType: Int, r: android.bluetooth.le.ScanResult) {
+                val name = r.scanRecord?.deviceName
+                if (zxSeen.add(r.device.address)) {
+                    log("ZX BLE saw ${r.device.address} name=${name ?: "(none)"} rssi=${r.rssi} " +
+                        "services=${r.scanRecord?.serviceUuids?.joinToString(",") ?: "-"}")
+                }
+                if (name == null) return
+                if (name.contains("ZX", ignoreCase = true) || name.contains("EYLINK", ignoreCase = true)) {
+                    zxFound[r.device.address] = name
+                }
+            }
+        }
+        try {
+            scanner.startScan(cb)
+        } catch (e: Exception) {
+            zxScanning = false
+            zxScanBtn.setText(R.string.zx_scan)
+            log("ZX BLE scan failed: ${e.message}")
+            return
+        }
+        zxScanBtn.postDelayed({
+            try { scanner.stopScan(cb) } catch (_: Exception) {}
+            zxScanning = false
+            zxScanBtn.setText(R.string.zx_scan)
+            log("ZX BLE scan done: ${zxSeen.size} devices, ${zxFound.size} matching ${zxFound.values}")
+            if (!isFinishing) showZxResults()
+        }, 8_000L)
+    }
+
+    private fun showZxResults() {
+        if (zxFound.isEmpty()) {
+            Toast.makeText(this, R.string.zx_none_found, Toast.LENGTH_LONG).show()
+            return
+        }
+        val entries = zxFound.entries.toList()
+        val labels = entries.map { "${it.value}  (${it.key})" }.toTypedArray()
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(R.string.zx_pick_title)
+            .setItems(labels) { _, i ->
+                val (addr, name) = entries[i].let { it.key to it.value }
+                val raw = "http://eylink.local/?device=" + java.net.URLEncoder.encode(name, "UTF-8") + "&mac=" + addr
+                val qr = QrData.parse(raw)
+                if (qr != null) {
+                    log("ZX BLE picked: $name $addr")
+                    BikeMemory.save(this, raw, qr)
+                    refreshBikeLabel()
+                    updateZxStatus()
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    /** Third hero box: ZXMOTO / EYLink dashes (Wi-Fi Direct or BLE pairing). */
+    private fun buildZxPage(): View {
+        val d = resources.displayMetrics.density
+        fun tv(textRes: Int, sp: Float, bold: Boolean, colorRes: Int) = TextView(this).apply {
+            setText(textRes)
+            textSize = sp
+            gravity = android.view.Gravity.CENTER
+            if (bold) typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+            setTextColor(ContextCompat.getColor(this@MainActivity, colorRes))
+        }
+        val status = tv(R.string.zx_status_none, 13f, true, R.color.home_text_2).also { zxStatusView = it }
+        return android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER
+            setPadding((24 * d).toInt(), 0, (24 * d).toInt(), (44 * d).toInt())
+            addView(tv(R.string.zx_hint, 13f, false, R.color.home_text_2).apply { setPadding(0, 0, 0, (8 * d).toInt()) })
+            addView(status)
+            addView(zxScanBtn.apply {
+                setText(R.string.zx_scan)
+                textSize = 14f
+                typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+                gravity = android.view.Gravity.CENTER
+                setTextColor(android.graphics.Color.WHITE)
+                setPadding((20 * d).toInt(), (8 * d).toInt(), (20 * d).toInt(), (8 * d).toInt())
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = 22 * d
+                    setColor(ContextCompat.getColor(this@MainActivity, R.color.home_cyan))
+                }
+                setOnClickListener { startZxBleScan() }
+            }, android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = (8 * d).toInt() })
+        }
+    }
+
+    /** What the selected bike's QR says about the EYLink link (Wi-Fi Direct / AP / BLE only). */
+    private fun updateZxStatus() {
+        val tv = zxStatusView ?: return
+        val qr = BikeMemory.selected(this)?.qr
+        val mode = when {
+            qr == null || UsbCar.isUsb(qr) || (qr.bleName == null && qr.key == null && qr.ip == null) -> null
+            qr.supportsP2p -> getString(R.string.zx_mode_p2p)
+            qr.supportsAp -> getString(R.string.zx_mode_ap)
+            else -> getString(R.string.zx_mode_ble)
+        }
+        tv.text = if (mode == null) getString(R.string.zx_status_none)
+        else getString(R.string.zx_status_found, mode, qr?.bleName ?: qr?.ssid.orEmpty())
     }
 
     /** Speed page of the home hero (null until [setupHeroPager]). */
@@ -1667,12 +1821,13 @@ class MainActivity : AppCompatActivity() {
         heroPhotos += bikePhoto
         heroPhotos += carPhoto
         setupBikePhoto(bikePhoto)
-        val pages = listOf<View>(bikePhoto, carPhoto)
+        val zxPage = buildZxPage()
+        val pages = listOf<View>(bikePhoto, carPhoto, zxPage)
         heroPager = pager
         // The whole card swipes (see SwipeCardLayout); the inner pager only holds the two photos.
         pager.isUserInputEnabled = false
         findViewById<SwipeCardLayout>(R.id.home_hero_swipe)?.apply {
-            canMove = { dir -> (pager.currentItem + dir) in 0..1 }
+            canMove = { dir -> (pager.currentItem + dir) in 0..2 }
             onCommit = { dir -> pager.setCurrentItem(pager.currentItem + dir, false) }
         }
         findViewById<android.widget.LinearLayout>(R.id.home_hero_dots)?.visibility = View.VISIBLE
@@ -1698,7 +1853,7 @@ class MainActivity : AppCompatActivity() {
         val dots = findViewById<android.widget.LinearLayout>(R.id.home_hero_dots)
         val d = resources.displayMetrics.density
         // Bike | Car tabs (replace the two page dots): tap to switch, stays in sync with swiping.
-        val tabLabels = listOf(getString(R.string.home_tab_bike), getString(R.string.home_tab_car))
+        val tabLabels = listOf(getString(R.string.home_tab_bike), getString(R.string.home_tab_car), getString(R.string.home_tab_zx))
         dots?.apply {
             background = android.graphics.drawable.GradientDrawable().apply {
                 cornerRadius = 20 * d
@@ -1710,7 +1865,11 @@ class MainActivity : AppCompatActivity() {
         val swipeCard = findViewById<SwipeCardLayout>(R.id.home_hero_swipe)
         val tabViews = tabLabels.mapIndexed { i, label ->
             TextView(this).apply {
-                text = label
+                // The ZXMOTO box is still experimental: say so in smaller print.
+                text = if (i == 2) android.text.SpannableString("$label (experiment)").apply {
+                    setSpan(android.text.style.RelativeSizeSpan(0.65f), label.length, length, 0)
+                } else label
+                maxLines = 1
                 textSize = 13f
                 typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
                 gravity = android.view.Gravity.CENTER
@@ -1736,7 +1895,11 @@ class MainActivity : AppCompatActivity() {
             findViewById<View>(R.id.car_usb_status)?.visibility = if (sel == 1) View.VISIBLE else View.GONE
             // Pairing by dash QR is for bikes; a car head unit has no QR.
             findViewById<View>(R.id.home_pair_card)?.visibility = if (sel == 1) View.GONE else View.VISIBLE
+            // Header slot next to Settings: USB for the car, Intercom for the bikes.
+            findViewById<View>(R.id.btn_usb_car)?.visibility = if (sel == 1) View.VISIBLE else View.GONE
+            findViewById<View>(R.id.btn_intercom)?.visibility = if (sel == 1) View.GONE else View.VISIBLE
             paintTabs(sel)
+            updateZxStatus()
             // Card 4 differs per box (Destination for the bike, USB debugging for the car).
             pager.post { if (!isFinishing) renderHome(ConnectionState.phase) }
         }
@@ -2108,8 +2271,8 @@ class MainActivity : AppCompatActivity() {
         if (!WifiGate.ensureEnabledOrPrompt(this)) return
         ConnectionState.set(Phase.JOINING_WIFI)
         val transport = AppSettings.transport(this)
-        // Phone-hosts-hotspot (Zontes action=128 / no SoftAP pwd): dash joins the phone.
-        if (qr.supportsPhoneHotspot && qr.pwd.isEmpty()) {
+        // Phone-hosts-hotspot (action=128 with no SoftAP/P2P, or no pwd): dash joins the phone.
+        if (qr.needsPhoneHotspot) {
             joinPhoneHotspot(qr, gateOnAaSteady)
             return
         }
@@ -2608,6 +2771,13 @@ class MainActivity : AppCompatActivity() {
      * Starting a ride projects to the bike (no AA); a "See map on phone" button covers
      * off-bike navigation (e.g. walking back to a parked bike).
      */
+    /** Phone map on the live rain, about an hour of riding around you. */
+    private fun openRainRadar() {
+        log("→ Rain radar")
+        MapPrefs.setRainRadar(this, true)
+        HudViewActivity.startRadar(this)
+    }
+
     private fun onMapPressed() {
         // Don't carry a killed Campina/etc. NAV_TO into the hub → phone map.
         if (ConnectionState.phase != Phase.STREAMING && ConnectionState.phase != Phase.MIRRORING) {
@@ -2674,6 +2844,15 @@ class MainActivity : AppCompatActivity() {
             if (crash.exists() && crash.length() > 0L) {
                 uris.add(FileProvider.getUriForFile(this, "$packageName.fileprovider", crash))
                 log("attaching crash report: ${crash.name} (${crash.length()} bytes)")
+            }
+
+            // Every earlier session too (kept on disk across restarts / Clear Logs).
+            val hist = LogHistory.combined()
+            if (hist.isNotBlank()) {
+                val hf = File(dir, "opencfmoto-history-$stamp.log")
+                hf.writeText(hist)
+                uris.add(FileProvider.getUriForFile(this, "$packageName.fileprovider", hf))
+                log("attaching log history (${hf.length()} bytes)")
             }
 
             // Attach any diagnostic H.264 dumps (VideoPipeline writes these to <externalFiles>/video).

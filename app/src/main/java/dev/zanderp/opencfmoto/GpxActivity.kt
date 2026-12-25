@@ -373,6 +373,23 @@ class GpxActivity : AppCompatActivity() {
             MapPrefs.setAvoidHighways(this, false)
             refreshSettingsUi()
         }
+        for ((id, on) in listOf(R.id.gpx_rain_radar_on to true, R.id.gpx_rain_radar_off to false)) {
+            findViewById<MaterialButton>(id).setOnClickListener {
+                MapPrefs.setRainRadar(this, on)
+                refreshSettingsUi()
+            }
+        }
+        for ((id, on) in listOf(R.id.gpx_rain_alert_on to true, R.id.gpx_rain_alert_off to false)) {
+            findViewById<MaterialButton>(id).setOnClickListener {
+                MapPrefs.setRainAlerts(this, on)
+                refreshSettingsUi()
+            }
+        }
+        findViewById<android.view.View>(R.id.gpx_rain_credit).setOnClickListener {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(RainRadar.SITE_URL)))
+            } catch (_: Exception) {}
+        }
         findViewById<MaterialButton>(R.id.gpx_circuit_30).setOnClickListener {
             MapPrefs.setFunCircuitKm(this, 30)
             refreshSettingsUi()
@@ -484,6 +501,16 @@ class GpxActivity : AppCompatActivity() {
             MapPrefs.avoidHighways(this),
             R.id.gpx_avoid_hwy_on to true,
             R.id.gpx_avoid_hwy_off to false,
+        )
+        highlight(
+            MapPrefs.rainRadar(this),
+            R.id.gpx_rain_radar_on to true,
+            R.id.gpx_rain_radar_off to false,
+        )
+        highlight(
+            MapPrefs.rainAlerts(this),
+            R.id.gpx_rain_alert_on to true,
+            R.id.gpx_rain_alert_off to false,
         )
         highlight(
             nearestCircuitKm(MapPrefs.funCircuitKm(this)),

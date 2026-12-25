@@ -29,6 +29,8 @@ object TripAutoLog {
      */
     fun sync(context: Context) {
         val app = context.applicationContext
+        // Rain alerts follow the same "a ride is on screen" signal, whether or not trips are logged.
+        RainWatch.sync(app)
         if (!AppSettings.logTrips(app)) {
             val rec = TripLogger.current
             if (rec != null && rec.recording) rec.stopAndSave()
