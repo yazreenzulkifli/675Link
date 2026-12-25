@@ -41,6 +41,8 @@ object RainWatch {
     const val ENABLED = false
     private const val MAX_FRAME_AGE_MIN = 30.0
     private const val HALF_PX = 96
+    /** Showers live 30-60 minutes here: moving an image further than this is guesswork. */
+    private const val MAX_LEAD_MIN = 40
 
     private val main = Handler(Looper.getMainLooper())
     private val listeners = CopyOnWriteArraySet<(RainHit?) -> Unit>()
@@ -191,28 +193,8 @@ object RainWatch {
             logOnce("radar is out of date")
             return null
         }
-        val cx = RainForecaster.pxX(rider.lon).toInt()
-        val cy = RainForecaster.pxY(rider.lat).toInt()
-        // Re-cut the patch when a new image arrives or the rider has moved ~20 km.
-        val key = "${newest.path}|${cx / 16}|${cy / 16}"
-        if (key != gridKey || grid == null) {
-            if (!covered(ix, cx, cy)) {
-                logOnce("no radar coverage here")
-                return null
-            }
-            val now = load(ix, newest, cx, cy) ?: return null
-            // About 20 minutes back: long enough to see movement, short enough to still match.
-            val old = ix.frames.lastOrNull { newest.timeSec - it.timeSec >= 20 * 60 }
-            val before = old?.let { load(ix, it, cx, cy) }
-            gridMotion = if (old != null && before != null) {
-                RainForecaster.motion(before, now, (newest.timeSec - old.timeSec) / 60.0, rider.lat)
-            } else {
-                RainForecaster.Motion(0.0, 0.0)
-            }
-            grid = now
-            gridKey = key
-        }
-        val hit = RainForecaster.forecast(grid!!, gridMotion, ageMin.coerceAtLeast(0.0), rider)
+        val now = patch(ix, rider.lat, rider.lon) ?: return null
+        val hit = RainForecaster.forecast(now, gridMotion, leadMin(ix, rider.lat, rider.lon).toDouble(), rider)
         val kmh = 60 * RainForecaster.kmPerPx(rider.lat)
         LogBus.logThrottled(
             "rain-check",
@@ -225,9 +207,57 @@ object RainWatch {
         return hit
     }
 
+    /** The newest image around a place, with [gridMotion] set to how its rain moves. */
+    private fun patch(ix: RainRadar.Index, lat: Double, lon: Double): RainGrid? {
+        val cx = RainForecaster.pxX(lon).toInt()
+        val cy = RainForecaster.pxY(lat).toInt()
+        val newest = ix.latest
+        // Re-cut the patch when a new image arrives or the place has moved ~20 km.
+        val key = "${newest.path}|${cx / 16}|${cy / 16}"
+        grid?.let { if (key == gridKey) return it }
+        if (!covered(ix, cx, cy)) {
+            logOnce("no radar coverage here")
+            return null
+        }
+        val now = load(ix, newest, cx, cy) ?: return null
+        // About 20 minutes back: long enough to see movement, short enough to still match.
+        val old = ix.frames.lastOrNull { newest.timeSec - it.timeSec >= 20 * 60 }
+        val before = old?.let { load(ix, it, cx, cy) }
+        gridMotion = if (old != null && before != null) {
+            RainForecaster.motion(before, now, (newest.timeSec - old.timeSec) / 60.0, lat)
+        } else {
+            RainForecaster.Motion(0.0, 0.0)
+        }
+        grid = now
+        gridKey = key
+        return now
+    }
+
+    /** Minutes from what the newest image shows to now; in steps, so the map isn't redrawn every minute. */
+    private fun leadMin(ix: RainRadar.Index, lat: Double, lon: Double): Int {
+        val sec = System.currentTimeMillis() / 1000 - ix.latest.timeSec + RainRadar.lagSec(lat, lon)
+        return (Math.round(sec / 300.0) * 5).toInt().coerceIn(0, MAX_LEAD_MIN)
+    }
+
+    /** Blocking, on [RainRadar.io]. Adds the real image times, and the rain moved to now, for a place. */
+    fun atPlace(ix: RainRadar.Index, lat: Double, lon: Double): RainRadar.Index {
+        val timed = ix.copy(lagSec = RainRadar.lagSec(lat, lon))
+        val ageMin = (System.currentTimeMillis() / 1000 - ix.latest.timeSec) / 60.0
+        if (ageMin > MAX_FRAME_AGE_MIN || patch(ix, lat, lon) == null) return timed
+        val lead = leadMin(ix, lat, lon)
+        // The map's radar tiles have twice the pixels of the ones measured here.
+        return timed.copy(
+            now = ix.latest.copy(
+                shiftX = Math.round(gridMotion.dx * lead * 2).toInt(),
+                shiftY = Math.round(gridMotion.dy * lead * 2).toInt(),
+                estimate = true,
+            ),
+        )
+    }
+
     enum class PlaceRain { DRY, RAIN, HEAVY, UNKNOWN }
 
-    /** Blocking, on [RainRadar.io]. What the newest image shows at a place, matching the map. */
+    /** Blocking, on [RainRadar.io]. Rain at a place now, matching the "now" image on the map. */
     fun placeRain(lat: Double, lon: Double): PlaceRain {
         val ix = RainRadar.refresh() ?: return PlaceRain.UNKNOWN
         val ageMin = (System.currentTimeMillis() / 1000 - ix.latest.timeSec) / 60.0
@@ -235,8 +265,9 @@ object RainWatch {
         val cx = RainForecaster.pxX(lon).toInt()
         val cy = RainForecaster.pxY(lat).toInt()
         if (!covered(ix, cx, cy)) return PlaceRain.UNKNOWN
-        val now = load(ix, ix.latest, cx, cy) ?: return PlaceRain.UNKNOWN
-        val hit = RainForecaster.forecast(now, RainForecaster.Motion(0.0, 0.0), 0.0, RainRider(lat, lon))
+        val now = patch(ix, lat, lon) ?: return PlaceRain.UNKNOWN
+        val lead = leadMin(ix, lat, lon).toDouble()
+        val hit = RainForecaster.forecast(now, gridMotion, lead, RainRider(lat, lon), horizonMin = 0)
         return when {
             hit == null -> PlaceRain.DRY
             hit.heavy -> PlaceRain.HEAVY

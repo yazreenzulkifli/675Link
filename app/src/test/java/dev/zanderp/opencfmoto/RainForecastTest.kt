@@ -92,6 +92,30 @@ class RainForecastTest {
         assertNull(RainForecaster.forecast(storm(12, -2), still, 10.0, RainRider(lat, lon)))
     }
 
+    @Test
+    fun rainHereNowFollowsTheMovedImage() {
+        // Moving west 0.6 px/min: 12 px away in the image, overhead 20-odd minutes later.
+        val west = RainForecaster.Motion(-0.6, 0.0)
+        val here = RainRider(lat, lon)
+        assertNotNull(RainForecaster.forecast(storm(12, -2), west, 22.0, here, horizonMin = 0))
+        assertNull(RainForecaster.forecast(storm(12, -2), west, 0.0, here, horizonMin = 0))
+        assertNull(RainForecaster.forecast(storm(-1, -1, w = 4, h = 4), west, 30.0, here, horizonMin = 0))
+    }
+
+    @Test
+    fun estimateEndsTheReplayAndImagesTellTheirRealTime() {
+        val frames = (0..12).map { RainRadar.Frame(600L * it, "/v2/radar/$it") }
+        val now = frames.last().copy(shiftX = -9, shiftY = 4, estimate = true)
+        val ix = RainRadar.Index("https://tilecache.rainviewer.com", frames, RainRadar.lagSec(4.26, 103.42), now)
+        assertEquals(8, ix.replay.size)
+        assertEquals(now, ix.replay.last())
+        assertEquals(now, ix.live)
+        assertEquals(7200L - 1200L, ix.seenAtSec(ix.latest))
+        assertEquals(8, ix.replay.map { it.key }.toSet().size)
+        assertEquals(0L, RainRadar.lagSec(50.1, 8.7))
+        assertTrue(RainSmoother.urlTemplate(ix.host, now).endsWith("/v2/radar/12/smooth3/-9_4/{z}/{x}/{y}.png"))
+    }
+
     @Test fun rainHereNowAndHeavy() {
         val hit = RainForecaster.forecast(storm(-1, -1, dbz = 47), still, 5.0, RainRider(lat, lon))!!
         assertEquals(0, hit.minutes)

@@ -15,6 +15,7 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import kotlin.math.floor
+import kotlin.math.roundToInt
 
 /**
  * Redraws RainViewer tiles sharply past zoom 7, where the map would only stretch their pixels into
@@ -28,33 +29,36 @@ object RainSmoother : Interceptor {
     const val MAX_ZOOM = 10
     private const val SRC = 512
     private const val OUT = 512
-    private const val MARK = "/smooth2/"
-    private val PATH = Regex("""^(/.+)/smooth2/(\d+)/(\d+)/(\d+)\.png$""")
+    private const val MARK = "/smooth3/"
+    private val PATH = Regex("""^(/.+)/smooth3/(-?\d+)_(-?\d+)/(\d+)/(\d+)/(\d+)\.png$""")
     private val PNG = "image/png".toMediaType()
 
     /** One radar tile as rain strength; 0.25 MB each. */
     private val fields = LruCache<String, ByteArray>(32)
     private val locks = Array(64) { Any() }
 
-    fun urlTemplate(host: String, frame: RainRadar.Frame): String = "$host${frame.path}$MARK{z}/{x}/{y}.png"
+    fun urlTemplate(host: String, frame: RainRadar.Frame): String = 
+        "$host${frame.path}$MARK${frame.shiftX}_${frame.shiftY}/{z}/{x}/{y}.png"
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
         val m = request.url.takeIf { it.host.endsWith(".rainviewer.com") }
             ?.let { PATH.matchEntire(it.encodedPath) } ?: return chain.proceed(request)
         val base = "https://${request.url.host}${m.groupValues[1]}"
-        val z = m.groupValues[2].toInt()
-        val x = m.groupValues[3].toInt()
-        val y = m.groupValues[4].toInt()
+        val shiftX = m.groupValues[2].toInt()
+        val shiftY = m.groupValues[3].toInt()
+        val z = m.groupValues[4].toInt()
+        val x = m.groupValues[5].toInt()
+        val y = m.groupValues[6].toInt()
         // The map moved on: don't hold up the tiles it wants now.
         val checkCanceled = { if (chain.call().isCanceled()) throw IOException("Canceled") }
-        val png = if (z <= RainRadar.MAX_ZOOM) {
+        val png = if (z <= RainRadar.MAX_ZOOM && shiftX == 0 && shiftY == 0) {
             // Sharp enough as it is: only the colours change.
             val f = field(RainRadar.smoothTileUrl(base, z, x, y), checkCanceled)
             checkCanceled()
             png(IntArray(f.size) { RainPalette.color(f[it].toFloat()) }, SRC)
         } else {
-            draw(base, z, x, y, checkCanceled)
+            draw(base, z, x, y, shiftX, shiftY, checkCanceled)
         }
         return Response.Builder()
             .request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
@@ -64,22 +68,31 @@ object RainSmoother : Interceptor {
             .build()
     }
 
-    private fun draw(base: String, z: Int, x: Int, y: Int, checkCanceled: () -> Unit): ByteArray {
-        val span = SRC shr (z - RainRadar.MAX_ZOOM)
-        val left = x * span
-        val top = y * span
-        val n = 1 shl RainRadar.MAX_ZOOM
+    private fun draw(
+        base: String, z: Int, x: Int, y: Int, shiftX: Int, shiftY: Int, checkCanceled: () -> Unit,
+    ): ByteArray {
+        val from = minOf(z, RainRadar.MAX_ZOOM)
+        val span = SRC shr (z - from)
+        val scale = 1f / (1 shl (RainRadar.MAX_ZOOM - from))
+        val left = x * span - (shiftX * scale).roundToInt()
+        val top = y * span - (shiftY * scale).roundToInt()
+        val n = 1 shl from
         val near = HashMap<Int, ByteArray?>()
         fun at(px: Int, py: Int): Int {
             val ty = Math.floorDiv(py, SRC)
             if (ty !in 0 until n) return RainPalette.NONE
             val tx = Math.floorMod(Math.floorDiv(px, SRC), n)
             val f = near.getOrPut(ty * n + tx) {
-                field(RainRadar.smoothTileUrl(base, RainRadar.MAX_ZOOM, tx, ty), checkCanceled)
+                field(RainRadar.smoothTileUrl(base, from, tx, ty), checkCanceled)
             }!!
             return f[Math.floorMod(py, SRC) * SRC + Math.floorMod(px, SRC)].toInt()
         }
-        val argb = render(left, top, span, OUT, ::at)
+        val argb = if (span == OUT) {
+            // Sharp enough as it is: only move it.
+            IntArray(OUT * OUT) { RainPalette.color(at(left + it % OUT, top + it / OUT).toFloat()) }
+        } else {
+            render(left, top, span, OUT, ::at)
+        }
         checkCanceled()
         return png(argb, OUT)
     }

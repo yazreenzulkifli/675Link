@@ -31,6 +31,7 @@ object RainRadar {
     const val VIEW_RADIUS_M = 8_000.0
     private const val REPLAY_SEC = 3_600L
     const val SITE_URL = "https://www.rainviewer.com/"
+    const val RAIN_ALARM_URL = "https://www.rain-alarm.com/"
     private const val INDEX_URL = "https://api.rainviewer.com/public/weather-maps.json"
     private const val DEFAULT_HOST = "https://tilecache.rainviewer.com"
     /** "Universal Blue" — the only colour scheme the free API still serves. */
@@ -39,11 +40,28 @@ object RainRadar {
     private const val RETRY_MS = 30_000L
     const val MAX_TILE_BYTES = 2 * 1024 * 1024
 
-    data class Frame(val timeSec: Long, val path: String)
+    /** Over Malaysia an image shows the rain from this long before its label; see [lagSec]. */
+    private const val MALAYSIA_LAG_SEC = 20 * 60L
 
-    data class Index(val host: String, val frames: List<Frame>) {
+    /**
+     * How much older the rain in an image is than the time RainViewer gives it. Measured against
+     * MET Malaysia's own radar in December 2026; other countries haven't been measured.
+     */
+    fun lagSec(lat: Double, lon: Double): Long =
+        if (lat in 0.5..8.0 && lon in 99.0..119.5) MALAYSIA_LAG_SEC else 0L
+
+    /** [shiftX], [shiftY]: rain moved forward this many zoom-7 pixels (512 px tiles) to estimate now. */
+    data class Frame(val timeSec: Long, val path: String, val shiftX: Int = 0, val shiftY: Int = 0, val estimate: Boolean = false) {
+        val key: String get() = if (estimate) "$path@$shiftX,$shiftY" else path
+    }
+
+    /** [now] is the newest image moved to the present, when that could be worked out. */
+    data class Index(val host: String, val frames: List<Frame>, val lagSec: Long = 0L, val now: Frame? = null) {
         val latest: Frame get() = frames.last()
-        val replay: List<Frame> get() = frames.filter { latest.timeSec - it.timeSec <= REPLAY_SEC }
+        val live: Frame get() = now ?: latest
+        val replay: List<Frame> get() = frames.filter { latest.timeSec - it.timeSec <= REPLAY_SEC } + listOfNotNull(now)
+        /** When the rain in [f] was really there. */
+        fun seenAtSec(f: Frame): Long = f.timeSec - lagSec
     }
 
     /** Shared by the map layer and the rain alert, so a tile is never fetched twice at once. */

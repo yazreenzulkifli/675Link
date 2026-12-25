@@ -191,12 +191,14 @@ object RainForecaster {
             val ranked = score - 0.05 * hypot(sx.toDouble(), sy.toDouble()) / reach
             if (ranked > best) { best = ranked; bestScore = score; bx = sx; by = sy }
         }
-        if (bestScore < 0.45) return still
+        if (bestScore < 0.3) return still // tropical showers change shape a lot in 20 minutes
         return Motion(bx / minutes, by / minutes)
     }
 
-    /** First rain the rider meets within [HORIZON_MIN], or null. */
-    fun forecast(grid: RainGrid, motion: Motion, frameAgeMin: Double, rider: RainRider): RainHit? {
+    /** First rain the rider meets within [horizonMin], or null; 0 asks only about right now. */
+    fun forecast(
+        grid: RainGrid, motion: Motion, frameAgeMin: Double, rider: RainRider, horizonMin: Int = HORIZON_MIN,
+    ): RainHit? {
         val km = kmPerPx(rider.lat)
         val speed = hypot(rider.eastKmh, rider.northKmh)
         val riding = speed >= MIN_RIDE_KMH
@@ -218,8 +220,8 @@ object RainForecaster {
             // One lone pixel is usually noise.
             return if (wet >= 2) max else 0
         }
-        val first = (0..HORIZON_MIN).firstOrNull { peak(it) > 0 } ?: return null
-        val worst = (first..(first + 5).coerceAtMost(HORIZON_MIN)).maxOf { peak(it) }
+        val first = (0..horizonMin).firstOrNull { peak(it) > 0 } ?: return null
+        val worst = (first..(first + 5).coerceAtMost(horizonMin)).maxOf { peak(it) }
         return RainHit(
             minutes = first,
             distanceM = if (riding) speed / 60.0 * first * 1000.0 else null,

@@ -1438,6 +1438,32 @@ class GpxDashUi(
                     addView(rainLegend(density), LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
                     ))
+                    // Rain Alarm shows the national radar in many countries, but only allows a link to it.
+                    addView(TextView(context).apply {
+                        text = context.getString(R.string.rain_alarm_open)
+                        textSize = 13f
+                        gravity = Gravity.CENTER
+                        setTextColor(ContextCompat.getColor(context, R.color.home_text))
+                        setTypeface(typeface, Typeface.BOLD)
+                        minHeight = (40 * density).toInt()
+                        background = GradientDrawable().apply {
+                            setColor(0xFFFFFFFF.toInt())
+                            setStroke(density.toInt().coerceAtLeast(1), ContextCompat.getColor(context, R.color.home_border))
+                            cornerRadius = 20 * density
+                        }
+                        setOnClickListener {
+                            try {
+                                context.startActivity(
+                                    android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(RainRadar.RAIN_ALARM_URL)),
+                                )
+                            } catch (_: Exception) {}
+                        }
+                    }, LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).also {
+                        val m = (12 * density).toInt()
+                        it.setMargins(m, 0, m, m)
+                    })
                 }
                 (root as? ViewGroup)?.let { it.addView(radarCard, it.indexOfChild(mapHost) + 1, FrameLayout.LayoutParams(
                     // Fixed width: keeps still while the time changes, and clear of the map credit.
@@ -1476,7 +1502,8 @@ class GpxDashUi(
             root.viewTreeObserver.addOnGlobalLayoutListener(placeRain)
 
             var radarIndex: RainRadar.Index? = null
-            var radarFrame = -1 // playback position; -1 = showing the latest image
+            var radarFresh: RainRadar.Index? = null // newest list; playback picks it up when it loops
+            var radarFrame = -1 // playback position; -1 = showing the rain now
             var autoplay = radarView
             val clock = android.text.format.DateFormat.getTimeFormat(context)
             // The setting is for the riding map; opening the radar screen is asking for the radar.
@@ -1511,26 +1538,19 @@ class GpxDashUi(
                     return
                 }
                 val playing = radarFrame >= 0
-                val frame = ix.replay.getOrNull(radarFrame) ?: ix.latest
+                val frame = ix.replay.getOrNull(radarFrame) ?: ix.live
                 dashLocal.setRadar(ix, frame, preload = playing)
                 val old = System.currentTimeMillis() / 1000 - ix.latest.timeSec > 30 * 60
                 val label = context.getString(
                     when {
+                        frame.estimate -> R.string.rain_strip_now
                         playing -> R.string.rain_strip
                         old -> R.string.rain_strip_old
                         else -> R.string.rain_strip_live
                     },
-                    clock.format(java.util.Date(frame.timeSec * 1000)),
+                    clock.format(java.util.Date(if (frame.estimate) System.currentTimeMillis() else ix.seenAtSec(frame) * 1000)),
                 )
-                if (radarView) {
-                    rainStrip.text = if (playing || old) label else context.getString(
-                        R.string.rain_strip_now,
-                        clock.format(java.util.Date()),
-                        clock.format(java.util.Date(frame.timeSec * 1000)),
-                    )
-                } else {
-                    rainStrip.text = (if (playing) "■  " else "▶  ") + label
-                }
+                rainStrip.text = if (radarView) label else (if (playing) "■  " else "▶  ") + label
             }
             // Keeps the clock on the stopped label right, turning over with the minute.
             val clockTick = object : Runnable {
@@ -1545,10 +1565,20 @@ class GpxDashUi(
                     if (!isAlive() || released) return
                     main.postDelayed(this, 60_000L)
                     if (!radarOn()) return
+                    val lat = radarPin?.lat ?: lastLoc?.latitude
+                    val lon = radarPin?.lon ?: lastLoc?.longitude
                     RainRadar.io.execute {
-                        val ix = RainRadar.refresh()
+                        val ix = RainRadar.refresh()?.let {
+                            try {
+                                if (lat != null && lon != null) RainWatch.atPlace(it, lat, lon) else it
+                            } catch (e: Exception) {
+                                log("[RAIN] estimate failed: $e")
+                                it
+                            }
+                        }
                         main.post {
                             if (!isAlive() || released) return@post
+                            radarFresh = ix
                             // Don't swap the list out from under a running playback.
                             if (radarFrame < 0) {
                                 radarIndex = ix
@@ -1557,6 +1587,8 @@ class GpxDashUi(
                                     autoplay = false
                                     rainStrip.performClick()
                                 }
+                            } else if (ix != null && ix.frames == radarIndex?.frames) {
+                                radarIndex = ix // same images, new place or minute
                             }
                             onRadarPin()
                         }
@@ -1575,7 +1607,7 @@ class GpxDashUi(
                     if (!radarView) main.removeCallbacks(recenter)
                     if (radarFrame >= ix.replay.lastIndex) {
                         // Loop until tapped, picking up any image that arrived meanwhile.
-                        radarIndex = RainRadar.index ?: ix
+                        radarIndex = radarFresh ?: ix
                         radarFrame = 0
                     } else {
                         radarFrame++
@@ -1590,7 +1622,7 @@ class GpxDashUi(
                 if (radarFrame >= 0) {
                     main.removeCallbacks(radarPlay)
                     radarFrame = -1
-                    radarIndex = RainRadar.index ?: ix // an image may have arrived during playback
+                    radarIndex = radarFresh ?: ix // an image may have arrived during playback
                     paintRain()
                     if (!radarView) root.findViewById<View>(R.id.gpx_btn_recenter).performClick()
                     return@setOnClickListener
@@ -1650,6 +1682,7 @@ class GpxDashUi(
                 }
             }.also { RainWatch.addListener(it) }
             var checkedPin: MapPlace? = null
+            var radarArea = ""
             onRadarPin = {
                 val pin = radarPin
                 if (pin != null && pin != checkedPin) {
@@ -1663,6 +1696,13 @@ class GpxDashUi(
                 val lat = pin?.lat ?: here?.latitude
                 val lon = pin?.lon ?: here?.longitude
                 if (radarView && lat != null && lon != null) refreshHours(lat, lon)
+                // Rain moves differently elsewhere: work out "now" again for a new place.
+                val area = if (lat == null || lon == null) "" else "${Math.round(lat * 10)},${Math.round(lon * 10)}"
+                if (area != radarArea) {
+                    radarArea = area
+                    main.removeCallbacks(radarPoll)
+                    main.post(radarPoll)
+                }
                 if (pin == null && lastHit != null) {
                     // A rain warning is showing; it says more than "here now".
                 } else if (lat == null || lon == null) {

@@ -585,7 +585,7 @@ class MapLibreDashController(
             radarPreload -> ix.replay
             else -> listOf(shown)
         }
-        val ids = wanted.map { RADAR_PREFIX + it.path }
+        val ids = wanted.map { RADAR_PREFIX + it.key }
         for (layer in style.layers) {
             if (layer.id.startsWith(RADAR_PREFIX) && layer.id !in ids) {
                 style.removeLayer(layer.id)
@@ -593,7 +593,7 @@ class MapLibreDashController(
             }
         }
         for (frame in wanted) {
-            val id = RADAR_PREFIX + frame.path
+            val id = RADAR_PREFIX + frame.key
             // MapLibre doesn't load fully transparent layers, so waiting frames stay just above 0.
             val opacity = if (frame == shown) {
                 // Only a light tint at street zoom, or rain overhead would hide the roads.

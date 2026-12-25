@@ -907,7 +907,8 @@
     <string name="rain_strip">Radar %1$s · RainViewer</string>
     <string name="rain_strip_live">Live rain %1$s · RainViewer</string>
     <!-- Stopped: the clock, then when the image on screen was taken. -->
-    <string name="rain_strip_now">Now %1$s · RainViewer %2$s</string>
+    <string name="rain_strip_now">Now %1$s (estimate) · RainViewer</string>
+    <string name="rain_alarm_open">Open Rain Alarm map ↗</string>
     <string name="rain_play">Play the last hour of rain</string>
     <string name="rain_stop">Stop and show the rain now</string>
     <string name="rain_strip_old">Old radar %1$s · RainViewer</string>
