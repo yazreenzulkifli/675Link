@@ -1575,7 +1575,8 @@ class MainActivity : AppCompatActivity() {
     /** Home hero photo variants; tapping the photo cycles through them (choice is remembered). */
     private val bikePhotos = intArrayOf(R.drawable.home_bike_photo, R.drawable.home_bike_photo_srr, R.drawable.home_bike_photo_zontes)
     private val bikePhotoNames = arrayOf("675NK", "675SR-R", "Zontes 368")
-    private var bikePhotoIndex = 0
+    private val carPhotos = intArrayOf(R.drawable.home_car_photo, R.drawable.home_car_photo_bezza)
+    private val carPhotoNames = arrayOf("Perodua Myvi", "Perodua Bezza")
     private var heroPager: androidx.viewpager2.widget.ViewPager2? = null
     private var lastSelRaw: String? = null
 
@@ -1813,14 +1814,12 @@ class MainActivity : AppCompatActivity() {
         }
         // Two swipeable boxes: page 0 = the bike, page 1 = the USB car. The page is the selected target.
         val bikePhoto = photoView().apply { isClickable = true; isFocusable = true }
-        val carPhoto = photoView().apply {
-            setImageResource(R.drawable.home_car_photo)
-            contentDescription = "Perodua Myvi"
-        }
+        val carPhoto = photoView().apply { isClickable = true; isFocusable = true }
         heroPhotos.clear()
         heroPhotos += bikePhoto
         heroPhotos += carPhoto
-        setupBikePhoto(bikePhoto)
+        setupCyclingPhoto(bikePhoto, bikePhotos, bikePhotoNames, "bike_photo")
+        setupCyclingPhoto(carPhoto, carPhotos, carPhotoNames, "car_photo")
         val zxPage = buildZxPage()
         val pages = listOf<View>(bikePhoto, carPhoto, zxPage)
         heroPager = pager
@@ -1974,20 +1973,20 @@ class MainActivity : AppCompatActivity() {
 
     private var heroPulse: android.animation.ValueAnimator? = null
 
-    private fun setupBikePhoto(photo: android.widget.ImageView) {
+    private fun setupCyclingPhoto(photo: android.widget.ImageView, photos: IntArray, names: Array<String>, key: String) {
         applyHeroTint()
         val prefs = getSharedPreferences("opencfmoto_home", MODE_PRIVATE)
-        bikePhotoIndex = prefs.getInt("bike_photo", 0).coerceIn(0, bikePhotos.lastIndex)
-        photo.setImageResource(bikePhotos[bikePhotoIndex])
-        photo.contentDescription = bikePhotoNames[bikePhotoIndex]
+        var index = prefs.getInt(key, 0).coerceIn(0, photos.lastIndex)
+        photo.setImageResource(photos[index])
+        photo.contentDescription = names[index]
         photo.setOnClickListener {
-            // Tapping the bike box cycles the bike variants.
-            bikePhotoIndex = (bikePhotoIndex + 1) % bikePhotos.size
-            prefs.edit().putInt("bike_photo", bikePhotoIndex).apply()
+            // Tapping the box cycles the variants.
+            index = (index + 1) % photos.size
+            prefs.edit().putInt(key, index).apply()
             photo.animate().cancel()
             photo.animate().alpha(0f).setDuration(120).withEndAction {
-                photo.setImageResource(bikePhotos[bikePhotoIndex])
-                photo.contentDescription = bikePhotoNames[bikePhotoIndex]
+                photo.setImageResource(photos[index])
+                photo.contentDescription = names[index]
                 photo.animate().alpha(1f).setDuration(180).start()
             }.start()
         }
